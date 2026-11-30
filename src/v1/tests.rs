@@ -439,3 +439,103 @@ async fn an_unknown_person_gives_the_wcas_404() {
         })
     );
 }
+
+async fn v1_competition(app: &Router, id: &str, token: Option<&str>) -> (StatusCode, Value) {
+    let uri = format!("/api/v1/competitions/{}", id);
+    call(app, Method::GET, &uri, token, None).await
+}
+
+#[tokio::test]
+async fn competition_info_is_public_and_shaped_like_the_wcas_v1() {
+    let (status, info) = v1_competition(&app(), ID, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let mut keys: Vec<&str> = info
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "championship_types",
+            "competition_series_ids",
+            "contact",
+            "end_date",
+            "events",
+            "id",
+            "information",
+            "location",
+            "name",
+            "number_of_bookmarks",
+            "organization_team",
+            "registration_info",
+            "scoretaking_software",
+            "short_name",
+            "start_date",
+            "status",
+            "tabs",
+            "venues",
+            "website",
+        ]
+    );
+    assert_eq!(info["id"], ID);
+    assert_eq!(info["status"], "announced");
+    assert_eq!(info["contact"], Value::Null);
+    assert_eq!(info["events"]["main_event_id"], "333");
+    assert_eq!(info["venues"][0]["wcif_id"], 1);
+    assert!(info["venues"][0]["timezone_id"].is_string());
+    assert_eq!(info["location"]["city"], "Dummy City");
+
+    let registration = &info["registration_info"];
+    assert_eq!(registration["fees"]["currency_code"], "PLN");
+    assert_eq!(registration["competitor_can_cancel"], "not_accepted");
+    let limit = registration["competitor_limit"].as_i64().unwrap();
+    let spots_left = registration["spots_left"].as_i64().unwrap();
+    assert!(
+        spots_left >= 0 && spots_left < limit,
+        "accepted competitors take spots"
+    );
+
+    let team: Vec<(u64, &Value)> = info["organization_team"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|member| (member["id"].as_u64().unwrap(), &member["roles"]))
+        .collect();
+    assert!(team.contains(&(9_000_001, &json!(["delegate", "lead_delegate"]))));
+    assert!(team.contains(&(9_000_002, &json!(["organizer"]))));
+    let names: Vec<&str> = info["organization_team"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|member| member["name"].as_str().unwrap())
+        .collect();
+    assert!(names.is_sorted(), "ordered by name");
+}
+
+#[tokio::test]
+async fn snapshot_competitions_have_v1_info_too() {
+    let (status, info) = v1_competition(&app(), "SLSFinal2024", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(info["status"], "results_pending");
+    assert_eq!(info["scoretaking_software"], "external");
+    assert_eq!(info["number_of_bookmarks"], 12);
+    assert_eq!(info["venues"][0]["timezone_id"], "Europe/Warsaw");
+    assert_eq!(info["registration_info"]["refund_policy"]["percent"], 95);
+    assert!(!info["organization_team"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_unknown_competition_gives_the_wcas_404() {
+    let (status, body) = v1_competition(&app(), "NoSuchCompetition2030", Some(DELEGATE)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        body,
+        json!({
+            "error": "Competition with id NoSuchCompetition2030 not found",
+            "data": { "model": "Competition", "id": "NoSuchCompetition2030" },
+        })
+    );
+}

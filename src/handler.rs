@@ -619,7 +619,7 @@ pub async fn get_wcif_handler(
 
 /// Snapshot competitions: listed in the user's manageable competitions, or
 /// the user is in a WCA admin team.
-fn can_manage_snapshot(id: &str, wca_id: &str) -> Result<bool, (StatusCode, Json<Value>)> {
+pub fn can_manage_snapshot(id: &str, wca_id: &str) -> Result<bool, (StatusCode, Json<Value>)> {
     let manageable_competitions_file_path =
         &format!("data/users/{}/manageable-competitions.json", wca_id);
     let user_info_path = &format!("data/users/{}/me.json", wca_id);
