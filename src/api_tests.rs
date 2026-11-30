@@ -1189,26 +1189,17 @@ async fn competitions_say_how_results_are_entered() {
     assert!(page.contains("Scoretaking software must be one of"));
 }
 
+/// The WCA dropped `currency_subunit_to_unit` from competition info
+/// (thewca/worldcubeassociation.org#16535); clients look the currency up.
 #[tokio::test]
-async fn competition_info_says_how_big_the_currency_unit_is() {
+async fn competition_info_has_no_currency_subunit() {
     let app = app();
-    let (_, info) = get(&app, &format!("/api/v0/competitions/{}", ID), None).await;
-    assert_eq!(info["currency_code"], "PLN");
-    assert_eq!(info["currency_subunit_to_unit"], 100);
-
-    let form = "name=Yen+Test+Open&start_date=2026-11-14&event_333=1&timezone=Asia%2FTokyo";
-    assert_eq!(
-        submit(&app, "/dummy/competitions", form).await.0,
-        StatusCode::SEE_OTHER
-    );
-    let (_, info) = get(&app, "/api/v0/competitions/YenTestOpen2026", None).await;
-    assert_eq!(info["currency_code"], "JPY");
-    assert_eq!(info["currency_subunit_to_unit"], 1);
-
-    let (status, info) = get(&app, "/api/v0/competitions/SLSFinal2024", None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(info["currency_code"], "PLN");
-    assert_eq!(info["currency_subunit_to_unit"], 100);
+    for id in [ID, "SLSFinal2024"] {
+        let (status, info) = get(&app, &format!("/api/v0/competitions/{}", id), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(info["currency_code"], "PLN");
+        assert!(info.get("currency_subunit_to_unit").is_none(), "{}", id);
+    }
 }
 
 #[tokio::test]
