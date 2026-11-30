@@ -20,6 +20,7 @@ use crate::v1;
 fn v1_router(state: SharedState) -> Router<SharedState> {
     Router::new()
         .route("/api/v1/persons/:wca_id", get(v1::persons::show))
+        .route("/api/v1/competitions/:id", get(v1::competitions::show))
         .route(
             "/api/v1/registrations/:id",
             patch(v1::registrations::update),

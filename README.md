@@ -129,7 +129,18 @@ Returns `{ "result": [...] }` with the users whose name or WCA ID contains the q
 
 ### `/api/v1` endpoints
 
-Like on the WCA, these need a signed-in user unless they say otherwise, answer errors as `{"error": ...}` (401 `Please log in` without a valid token), and serve the generated competitions only. Each controller (persons, registrations, scoretakers, live results) takes `API_RATE_LIMIT_PER_MINUTE` requests per minute per client IP (default 60, as on the WCA; 0 turns it off); after that it answers 429 with an empty body until the minute is over. The WCA doesn't limit its own internal network; dummy-wca limits everyone, so a client can test its 429 handling.
+Like on the WCA, these need a signed-in user unless they say otherwise, answer errors as `{"error": ...}` (401 `Please log in` without a valid token), and serve the generated competitions only. Each controller (competitions, persons, registrations, scoretakers, live results) takes `API_RATE_LIMIT_PER_MINUTE` requests per minute per client IP (default 60, as on the WCA; 0 turns it off); after that it answers 429 with an empty body until the minute is over. The WCA doesn't limit its own internal network; dummy-wca limits everyone, so a client can test its 429 handling.
+
+### `GET /api/v1/competitions/:id`
+
+A competition's general information, as on the WCA's competition page: `id`, `name`, `short_name`, `status`, `information`, `website`, `contact`, `start_date`, `end_date`, `scoretaking_software`, `number_of_bookmarks`, `competition_series_ids`, `championship_types`, `tabs`, `events` (`event_ids`, `main_event_id`), `venues` (`[{"wcif_id", "name", "country_iso2", "timezone_id", "latitude_degrees", "longitude_degrees"}]`), `location` (`name`, `address`, `details`, `city`, `country_iso2`, `latitude_degrees`, `longitude_degrees`), `registration_info` (`opens_at`, `closes_at`, `competitor_limit`, `spots_left`, `waiting_list_count`, `on_the_spot_registration`, `extra_requirements`, `external_registration_page`, `event_change_deadline`, `waiting_list_deadline`, `competitor_can_cancel`, `fees` and `refund_policy`) and `organization_team`. Public, no token needed. Like `GET /api/v1/persons/:wca_id`, it serves snapshots as well as generated competitions, built from the same data as `GET /api/v0/competitions/:id` and the WCIF (with patches applied).
+
+- `organization_team` lists the delegates and organizers once each, ordered by name, as `{"id", "name", "url", "avatar", "roles"}`. `roles` holds `organizer`, the delegate's `delegate`, `junior_delegate` or `trainee_delegate`, and `lead_delegate`. The generated competition's first delegate is its lead delegate. Snapshots don't record one, so none of their delegates has the role.
+- `status` is `cancelled`, `results_posted`, `unconfirmed` (no `announced_at`), `results_pending` (over) or `announced`. dummy-wca has no `confirmed` or WCAT-`hidden` competitions, and none with posted results unless a snapshot recorded `results_posted_at`.
+- `spots_left` is the competitor limit minus the accepted, competing registrations in the WCIF. `waiting_list_count` is 0, and `championship_types` and `tabs` are empty: dummy-wca has no waiting lists, championships or tabs.
+- Snapshots were recorded before `scoretaking_software` and `competitor_can_cancel` existed, so they answer the WCA's defaults, `external` and `not_accepted`.
+
+An unknown id gives the WCA's 404: `{"error": "Competition with id <id> not found", "data": {"model": "Competition", "id": "<id>"}}`. An unannounced competition answers the same, unless the caller manages it and their token has the `manage_competitions` scope.
 
 ### `GET /api/v1/persons/:wca_id`
 
