@@ -35,11 +35,14 @@ pub struct OauthTokenRequestOptions {
 pub struct SearchUsersOptions {
     pub q: String,
 }
-/// `GET /api/v0/competitions?managed_by_me=true&start=...&end=...&sort=start_date`
+/// `GET /api/v0/competitions?managed_by_me=true&start=...&end=...&sort=start_date`,
+/// or without `managed_by_me` the public search `?q=...&sort=-start_date&per_page=...`.
 #[derive(Deserialize, Debug)]
 #[allow(dead_code)]
 pub struct ManagedCompetitionsOptions {
     pub managed_by_me: Option<String>,
+    pub q: Option<String>,
+    pub per_page: Option<usize>,
     pub start: Option<String>,
     pub end: Option<String>,
     pub sort: Option<String>,
