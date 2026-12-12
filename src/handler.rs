@@ -354,11 +354,76 @@ fn within_dates(competition: &Competition, params: &ManagedCompetitionsOptions) 
         && parse(&params.end).is_none_or(|end| competition.start_date <= end)
 }
 
+/// The WCA's default and largest page size for `GET /api/v0/competitions`.
+const COMPETITIONS_PER_PAGE: usize = 25;
+
+/// `GET /api/v0/competitions` without `managed_by_me`: the WCA's public search. Every
+/// competition dummy-wca serves, generated and snapshot, whose id or name contains `q`
+/// (ignoring case), latest start first. No token needed.
+fn search_competitions(state: &SharedState, params: &ManagedCompetitionsOptions) -> Vec<Value> {
+    let query = params.q.as_deref().unwrap_or("").trim().to_lowercase();
+    let generated = state
+        .competitions()
+        .iter()
+        .map(|competition| wcif::competition_info(competition))
+        .collect::<Vec<_>>();
+    let generated_ids: HashSet<String> = generated
+        .iter()
+        .filter_map(|info| info["id"].as_str().map(str::to_owned))
+        .collect();
+    let snapshots = std::fs::read_dir("data/competitions")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path().join("competition.json");
+            read_json_file(path.to_str()?).ok()
+        })
+        .filter(|info| {
+            !info["id"]
+                .as_str()
+                .is_some_and(|id| generated_ids.contains(id))
+        });
+    let mut found: Vec<Value> = generated
+        .into_iter()
+        .chain(snapshots)
+        .filter(|info| {
+            ["id", "name"].iter().any(|field| {
+                info[*field]
+                    .as_str()
+                    .is_some_and(|text| text.to_lowercase().contains(&query))
+            })
+        })
+        .collect();
+    // ISO dates sort as text; ties keep a stable order by id.
+    found.sort_by(|a, b| {
+        let key = |info: &Value| {
+            (
+                info["start_date"].as_str().unwrap_or("").to_owned(),
+                info["id"].as_str().unwrap_or("").to_owned(),
+            )
+        };
+        key(b).cmp(&key(a))
+    });
+    let per_page = params
+        .per_page
+        .unwrap_or(COMPETITIONS_PER_PAGE)
+        .clamp(1, COMPETITIONS_PER_PAGE);
+    found.truncate(per_page);
+    found
+}
+
 pub async fn get_competitions_handler(
     State(state): State<SharedState>,
     Query(params): Query<ManagedCompetitionsOptions>,
-    bearer_token: TypedHeader<headers::Authorization<Bearer>>,
+    bearer_token: Option<TypedHeader<headers::Authorization<Bearer>>>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    if params.managed_by_me.is_none() {
+        return Ok(Json(json!(search_competitions(&state, &params))));
+    }
+    let Some(bearer_token) = bearer_token else {
+        return Err(error(StatusCode::UNAUTHORIZED, "Unauthorized"));
+    };
     let token_str = bearer_token.token();
     let Some(wca_id) = wca_id_from_token(token_str) else {
         return Err(error(StatusCode::UNAUTHORIZED, "Unauthorized"));

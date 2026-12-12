@@ -1405,3 +1405,48 @@ async fn created_competitions_get_a_head_to_head_333oh_final() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(round_types(&body), ["f", "1"]);
 }
+
+#[tokio::test]
+async fn public_search_finds_generated_and_snapshot_competitions() {
+    let app = app();
+    let (status, found) = get(&app, "/api/v0/competitions?q=dummy%20cubing", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(found[0]["id"], ID);
+    assert_eq!(found[0]["city"], "Dummy City");
+    assert!(found[0]["country_iso2"].is_string());
+    assert_eq!(found[0]["start_date"], "2026-10-26");
+
+    // Matches the id as well as the name, ignoring case
+    let (_, found) = get(&app, "/api/v0/competitions?q=wlsmarzec2026", None).await;
+    assert_eq!(found.as_array().unwrap().len(), 1);
+    assert_eq!(found[0]["name"], "WLS Marzec 2026");
+
+    let (_, found) = get(&app, "/api/v0/competitions?q=no%20such%20thing", None).await;
+    assert_eq!(found, json!([]));
+}
+
+#[tokio::test]
+async fn public_search_lists_latest_first_and_pages() {
+    let app = app();
+    let (_, found) = get(
+        &app,
+        "/api/v0/competitions?sort=-start_date&per_page=3",
+        None,
+    )
+    .await;
+    let found = found.as_array().unwrap();
+    assert_eq!(found.len(), 3);
+    let dates: Vec<&str> = found
+        .iter()
+        .map(|c| c["start_date"].as_str().unwrap())
+        .collect();
+    let mut sorted = dates.clone();
+    sorted.sort_by(|a, b| b.cmp(a));
+    assert_eq!(dates, sorted);
+}
+
+#[tokio::test]
+async fn managed_list_still_needs_a_token() {
+    let (status, _) = get(&app(), "/api/v0/competitions?managed_by_me=true", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}

@@ -22,6 +22,10 @@ Fields not sent keep the defaults from [Settings](#settings). Events are `event_
 
 ## Endpoints
 
+### `GET /api/v0/competitions?q=query`
+
+The WCA's public competition search. Lists every competition dummy-wca serves, generated and snapshot, whose id or name contains `q`, ignoring case, latest start first. No token needed. `per_page` caps the list (default and largest 25, as on the WCA); without `q` it lists them all up to that. Each entry has the fields of `GET /api/v0/competitions/:id`.
+
 ### `GET /api/v0/competitions?managed_by_me=true`
 
 Returns a list of manageable competitions. Requires the `Authorization` header to be set to `Bearer <user-token>`. Every user has their own token.
