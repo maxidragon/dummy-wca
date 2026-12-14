@@ -12,6 +12,8 @@ use axum::{
     response::IntoResponse,
     Json,
 };
+use std::collections::HashSet;
+
 use chrono::{NaiveDate, Utc};
 use serde_json::{json, Value};
 
@@ -155,6 +157,7 @@ fn v1_info(source: &Source, status: &str) -> Value {
         "end_date": info["end_date"],
         "scoretaking_software": or("scoretaking_software", json!(DEFAULT_SCORETAKING_SOFTWARE)),
         "number_of_bookmarks": or("number_of_bookmarks", json!(0)),
+        "competitors_with_results_count": competitors_with_results_count(&source.wcif, status),
         "competition_series_ids": or("competition_series_ids", json!([])),
         "championship_types": [],
         "tabs": [],
@@ -199,6 +202,25 @@ fn v1_info(source: &Source, status: &str) -> Value {
         },
         "organization_team": organization_team(info, source.lead_delegate_id),
     })
+}
+
+/// `Competition#competitors_with_results_count`: the people with results,
+/// once results are posted. dummy-wca has no results table, so it counts the
+/// people with a result that has attempts in the WCIF's rounds.
+fn competitors_with_results_count(wcif: &Value, status: &str) -> Option<usize> {
+    if status != "results_posted" {
+        return None;
+    }
+    let people: HashSet<u64> = wcif["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|event| event["rounds"].as_array().into_iter().flatten())
+        .flat_map(|round| round["results"].as_array().into_iter().flatten())
+        .filter(|result| result["best"].as_i64().is_some_and(|best| best != 0))
+        .filter_map(|result| result["personId"].as_u64())
+        .collect();
+    Some(people.len())
 }
 
 /// The WCIF's venues, as `CompetitionVenue` serializes them.
@@ -310,6 +332,29 @@ mod tests {
             status(&info(json!({ "announced_at": null })), today),
             "unconfirmed"
         );
+    }
+
+    #[test]
+    fn competitors_with_results_are_counted_once_results_are_posted() {
+        let result = |person: u64, best: i64| json!({ "personId": person, "best": best });
+        let wcif = json!({ "events": [
+            { "rounds": [
+                { "results": [result(1, 900), result(2, -1), result(3, 0)] },
+                { "results": [result(1, 850)] },
+            ] },
+            { "rounds": [{ "results": [result(4, -2), result(2, 1200)] }] },
+        ] });
+        assert_eq!(
+            competitors_with_results_count(&wcif, "results_posted"),
+            Some(3)
+        );
+        assert_eq!(
+            competitors_with_results_count(&json!({}), "results_posted"),
+            Some(0)
+        );
+        for status in ["announced", "results_pending", "cancelled"] {
+            assert_eq!(competitors_with_results_count(&wcif, status), None);
+        }
     }
 
     #[test]

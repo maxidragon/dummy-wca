@@ -461,6 +461,7 @@ async fn competition_info_is_public_and_shaped_like_the_wcas_v1() {
         [
             "championship_types",
             "competition_series_ids",
+            "competitors_with_results_count",
             "contact",
             "end_date",
             "events",
@@ -482,6 +483,11 @@ async fn competition_info_is_public_and_shaped_like_the_wcas_v1() {
     );
     assert_eq!(info["id"], ID);
     assert_eq!(info["status"], "announced");
+    assert_eq!(
+        info["competitors_with_results_count"],
+        Value::Null,
+        "results aren't posted"
+    );
     assert_eq!(info["contact"], Value::Null);
     assert_eq!(info["events"]["main_event_id"], "333");
     assert_eq!(info["venues"][0]["wcif_id"], 1);
@@ -520,6 +526,7 @@ async fn snapshot_competitions_have_v1_info_too() {
     let (status, info) = v1_competition(&app(), "SLSFinal2024", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(info["status"], "results_pending");
+    assert_eq!(info["competitors_with_results_count"], Value::Null);
     assert_eq!(info["scoretaking_software"], "external");
     assert_eq!(info["number_of_bookmarks"], 12);
     assert_eq!(info["venues"][0]["timezone_id"], "Europe/Warsaw");
