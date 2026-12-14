@@ -573,16 +573,25 @@ impl Round {
         changed
     }
 
+    /// The WCA's ranking order: valid results first, then by value. DNF and
+    /// DNS are equally bad (Regulations 9f7 and 9f15), so every invalid value
+    /// sorts as 0, like the WCA's `GREATEST(value, SKIPPED_VALUE)`.
     fn rank_key(&self, result: &LiveResult) -> (bool, bool, i64, i64) {
+        let value = |value: i64| value.max(0);
         if self.format.sort_by_average {
             let primary = if result.average > 0 {
                 result.average
             } else {
-                result.best
+                value(result.best)
             };
-            (result.average <= 0, result.best <= 0, primary, result.best)
+            (
+                result.average <= 0,
+                result.best <= 0,
+                primary,
+                value(result.best),
+            )
         } else {
-            (result.best <= 0, false, result.best, 0)
+            (result.best <= 0, false, value(result.best), 0)
         }
     }
 

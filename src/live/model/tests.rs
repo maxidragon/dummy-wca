@@ -5,6 +5,11 @@ use super::*;
 
 /// An Ao5 event with two rounds; the top `proceed` of round 1 go on.
 fn definition(condition: serde_json::Value) -> Definition {
+    definition_with_format("a", condition)
+}
+
+/// Like `definition`, with both rounds in this format.
+fn definition_with_format(format: &str, condition: serde_json::Value) -> Definition {
     Definition::from_wcif(&json!({
         "persons": (1..=12).map(|id| json!({
             "name": format!("Person {}", id),
@@ -23,14 +28,14 @@ fn definition(condition: serde_json::Value) -> Definition {
             "rounds": [
                 {
                     "id": "333-r1",
-                    "format": "a",
+                    "format": format,
                     "cutoff": null,
                     "results": [],
                     "participationRuleset": { "participationSource": { "type": "registrations" } },
                 },
                 {
                     "id": "333-r2",
-                    "format": "a",
+                    "format": format,
                     "cutoff": null,
                     "results": [],
                     "participationRuleset": { "participationSource": {
@@ -109,6 +114,41 @@ fn ties_share_a_position() {
     round.recompute(condition(&definition), &mut results, false);
     let positions: Vec<Option<u32>> = results.iter().map(|result| result.local_pos).collect();
     assert_eq!(positions, [Some(2), Some(1), Some(2), None, Some(4)]);
+}
+
+fn positions(results: &[LiveResult]) -> Vec<Option<u32>> {
+    results.iter().map(|result| result.local_pos).collect()
+}
+
+#[test]
+fn dnf_and_dns_tie_in_a_best_of_round() {
+    let definition = definition_with_format("3", ranking(3));
+    let round = &definition.rounds[0];
+    let mut results = vec![
+        result(1, 0, -2),
+        result(2, 0, -1),
+        result(3, 0, 900),
+        result(4, 0, -2),
+    ];
+    round.recompute(condition(&definition), &mut results, false);
+    assert_eq!(positions(&results), [Some(2), Some(2), Some(1), Some(2)]);
+    assert_eq!(results[0].global_pos, results[1].global_pos);
+}
+
+#[test]
+fn dnf_and_dns_tie_in_an_average_round() {
+    let definition = definition(ranking(3));
+    let round = &definition.rounds[0];
+    // All invalid: a DNF and a DNS average with nothing valid to fall back on.
+    let mut results = vec![result(1, -2, -2), result(2, -1, -1), result(3, 1000, 900)];
+    round.recompute(condition(&definition), &mut results, false);
+    assert_eq!(positions(&results), [Some(2), Some(2), Some(1)]);
+
+    // DNF averages whose best single is a DNF or a DNS tie too, behind a DNF
+    // average with a valid single.
+    let mut results = vec![result(1, -1, -2), result(2, -1, -1), result(3, -1, 900)];
+    round.recompute(condition(&definition), &mut results, false);
+    assert_eq!(positions(&results), [Some(2), Some(2), Some(1)]);
 }
 
 #[test]
