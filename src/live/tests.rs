@@ -168,6 +168,68 @@ async fn round_results_are_public_and_carry_a_state_hash() {
     assert_ne!(before["state_hash"], after["state_hash"]);
 }
 
+/// A GET of `uri` with these headers: status, response headers and body.
+async fn get_with(
+    app: &Router,
+    uri: &str,
+    headers: &[(&str, &str)],
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    use axum::body::Body;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    let mut request = axum::http::Request::builder().uri(uri);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let (status, headers) = (response.status(), response.headers().clone());
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, body.to_vec())
+}
+
+#[tokio::test]
+async fn round_results_answer_an_unchanged_poll_with_a_304() {
+    let (state, app) = setup();
+    put(&app, &format!("{}/333-r1/open", ROUNDS), DELEGATE).await;
+    let uri = format!("{}/333-r1", ROUNDS);
+
+    let (status, headers, _) = get_with(&app, &uri, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["cache-control"], "public");
+    let etag = headers["etag"].to_str().unwrap().to_string();
+    assert!(etag.starts_with("W/\"") && etag.ends_with('"'), "{}", etag);
+
+    let (status, headers, body) = get_with(&app, &uri, &[("If-None-Match", &etag)]).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert!(body.is_empty());
+    assert_eq!(headers["etag"], etag.as_str());
+    assert_eq!(headers["cache-control"], "public");
+
+    let strong = etag.trim_start_matches("W/");
+    let listed = format!("\"other\", {}", strong);
+    let (status, _, _) = get_with(&app, &uri, &[("If-None-Match", &listed)]).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_MODIFIED,
+        "matches weakly, in a list"
+    );
+    let (status, _, _) = get_with(&app, &uri, &[("If-None-Match", "*")]).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    let (status, _, _) = get_with(&app, &uri, &[("If-None-Match", "W/\"other\"")]).await;
+    assert_eq!(status, StatusCode::OK);
+
+    finish_round(&state, "333-r1");
+    let (status, headers, body) = get_with(&app, &uri, &[("If-None-Match", &etag)]).await;
+    assert_eq!(status, StatusCode::OK, "a result changed");
+    assert_ne!(headers["etag"], etag.as_str());
+    assert!(!body.is_empty());
+}
+
 #[tokio::test]
 async fn only_managers_and_scoretakers_may_scoretake() {
     let (_, app) = setup();

@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::{
     extract::{Path, RawQuery, State},
-    http::StatusCode,
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::IntoResponse,
     Json,
 };
@@ -211,10 +211,15 @@ pub fn recompute(
     definition.rounds[index].recompute(next_condition, results, skip_advancing);
 }
 
-/// `GET /live/rounds/:round_id`: public, like on the WCA.
+/// `GET /live/rounds/:round_id`: public, like on the WCA. Like there
+/// (`stale?(etag: state_hash, public: true)`), the ETag follows the state
+/// hash, so a poll whose `If-None-Match` still matches gets an empty 304.
+/// Competitor names and the WCIF part aren't in the hash, so a change to
+/// them alone keeps the old ETag, as on the WCA.
 pub async fn round_results(
     State(state): State<SharedState>,
     Path((competition_id, round_id)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> ApiResult {
     let competition = v1::competition(&state, &competition_id)?;
     let definition = definition(&state, &competition);
@@ -234,7 +239,42 @@ pub async fn round_results(
         body["completed_competitors"] = json!(round.completed_competitors(&results));
         body
     });
-    Ok(Json(body).into_response())
+    let etag = weak_etag(body["state_hash"].as_str().unwrap_or_default());
+    let mut response = if etag_matches(&headers, &etag) {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        Json(body).into_response()
+    };
+    let response_headers = response.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(&etag) {
+        response_headers.insert(header::ETAG, value);
+    }
+    response_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("public"));
+    Ok(response)
+}
+
+/// Rails' weak ETag for a string key: `W/"…"` around the first 32 hex
+/// digits of its SHA-256, Rails' default `hash_digest_class`.
+fn weak_etag(key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest: String = Sha256::digest(key.as_bytes())
+        .iter()
+        .map(|byte| format!("{:02x}", byte))
+        .collect();
+    format!("W/\"{}\"", &digest[..32])
+}
+
+/// Whether `If-None-Match` names this ETag or `*`, comparing weakly
+/// (ignoring `W/`), as `If-None-Match` does.
+fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
+    let strip = |tag: &str| tag.trim().trim_start_matches("W/").to_string();
+    let etag = strip(etag);
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|tag| tag.trim() == "*" || strip(tag) == etag)
 }
 
 /// `GET /live/rounds`: every round's state. Public, but only for internal

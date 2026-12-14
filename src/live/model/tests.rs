@@ -319,6 +319,15 @@ fn the_state_hash_follows_the_results() {
     assert_ne!(before, Round::state_hash(&results));
 }
 
+#[test]
+fn the_state_hash_ignores_the_order_of_the_results() {
+    let now = Utc::now();
+    let mut results = vec![LiveResult::empty(1, 1, now), LiveResult::empty(2, 2, now)];
+    let before = Round::state_hash(&results);
+    results.reverse();
+    assert_eq!(before, Round::state_hash(&results));
+}
+
 fn round(format: &str, event_id: &str, cutoff: Option<(usize, i64)>) -> Round {
     Round {
         wcif_id: format!("{}-r1", event_id),

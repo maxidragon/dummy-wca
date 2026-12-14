@@ -658,8 +658,12 @@ impl Round {
     }
 
     /// `Round#to_live_state`'s hash, which changes whenever a result does.
+    /// Like the WCA's, it sorts by registration first, so the order results
+    /// are stored in doesn't change it.
     pub fn state_hash(results: &[LiveResult]) -> String {
-        let state: Vec<Value> = results.iter().map(LiveResult::to_live_state).collect();
+        let mut results: Vec<&LiveResult> = results.iter().collect();
+        results.sort_by_key(|result| result.registration_id);
+        let state: Vec<Value> = results.into_iter().map(LiveResult::to_live_state).collect();
         sha1_smol::Sha1::from(Value::from(state).to_string())
             .digest()
             .to_string()
