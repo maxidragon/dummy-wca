@@ -320,6 +320,93 @@ async fn second_round_open(state: &SharedState, app: &Router) -> Vec<u64> {
 }
 
 #[tokio::test]
+async fn quitting_everyone_from_a_later_round_is_refused() {
+    let (state, app) = setup();
+    second_round_open(&state, &app).await;
+    let round_two: Vec<u64> = results(&state, "333-r2")
+        .iter()
+        .map(|result| result.registration_id)
+        .collect();
+    assert!(round_two.len() >= 2);
+
+    let bulk_quit = format!("{}/333-r2/bulk_quit", ROUNDS);
+    let everyone = json!({ "registration_ids": round_two });
+    let (status, body) = call(
+        &app,
+        Method::DELETE,
+        &bulk_quit,
+        Some(DELEGATE),
+        Some(everyone),
+    )
+    .await;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({ "error": error_codes::QUITTING_EMPTIES_ROUND })
+        )
+    );
+    assert_eq!(results(&state, "333-r2").len(), round_two.len());
+
+    let all_but_last = json!({ "registration_ids": round_two[..round_two.len() - 1] });
+    let (status, body) = call(
+        &app,
+        Method::DELETE,
+        &bulk_quit,
+        Some(DELEGATE),
+        Some(all_but_last),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", body);
+
+    let last = format!("{}/333-r2/{}", ROUNDS, round_two[round_two.len() - 1]);
+    let (status, body) = call(&app, Method::DELETE, &last, Some(DELEGATE), None).await;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({ "error": error_codes::QUITTING_EMPTIES_ROUND })
+        )
+    );
+    assert_eq!(results(&state, "333-r2").len(), 1);
+}
+
+#[tokio::test]
+async fn opening_a_round_nobody_proceeds_to_is_refused() {
+    let (state, app) = setup();
+    put(&app, &format!("{}/333-r1/open", ROUNDS), DELEGATE).await;
+    finish_round(&state, "333-r1");
+    // Everyone tied: letting them all proceed would break the 75% rule, so
+    // nobody does.
+    let competition = state.generated(ID).unwrap();
+    let definition = definition(&state, &competition);
+    let index = definition.round("333-r1").unwrap();
+    state.live.with(ID, |results| {
+        let round_results = results.get_mut("333-r1").unwrap();
+        for result in round_results.iter_mut() {
+            for attempt in result.attempts.iter_mut() {
+                attempt.value = 1000;
+            }
+            result.best = 1000;
+            result.average = 1000;
+        }
+        recompute(&definition, index, round_results, false);
+    });
+    assert!(results(&state, "333-r1").iter().all(|r| !r.advancing));
+    assert_eq!(round_states(&app).await, ["open", "ready"]);
+
+    let (status, body) = put(&app, &format!("{}/333-r2/open", ROUNDS), DELEGATE).await;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({ "error": error_codes::NO_COMPETITORS_ADVANCING })
+        )
+    );
+    assert_eq!(round_states(&app).await, ["open", "ready"]);
+}
+
+#[tokio::test]
 async fn quitting_checks_who_should_proceed_instead() {
     let (state, app) = setup();
     let proceeding = second_round_open(&state, &app).await;
