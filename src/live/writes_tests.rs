@@ -9,6 +9,7 @@ use axum::{
 };
 use serde_json::{json, Value};
 
+use super::error_codes;
 use crate::route::create_router;
 use crate::state::{AppState, Settings, SharedState};
 use crate::v1::tests::{call, config, DELEGATE, ID, OUTSIDER};
@@ -117,21 +118,21 @@ async fn bad_writes_get_422() {
         (status, body),
         (
             StatusCode::UNPROCESSABLE_ENTITY,
-            json!({ "status": "round is not open" })
+            json!({ "error": error_codes::ROUND_NOT_OPEN })
         )
     );
 
     let competitors = open(&app, "333-r1").await;
     let (status, body) = write(&app, "333-r1", 1, &[1000]).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(body, json!({ "status": "user is not part of this round" }));
+    assert_eq!(
+        body,
+        json!({ "error": error_codes::COMPETITOR_NOT_IN_ROUND })
+    );
 
     let (status, body) = write(&app, "333-r1", competitors[0], &[1000, 0]).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(
-        body["status"],
-        "Values cannot be 0, please omit them instead"
-    );
+    assert_eq!(body, json!({ "error": error_codes::ZERO_ATTEMPT_VALUE }));
 
     let uri = format!("{}/333-r1", ROUNDS);
     let (status, body) = call(&app, Method::POST, &uri, Some(DELEGATE), Some(json!({}))).await;
@@ -157,7 +158,7 @@ async fn a_batch_is_applied_whole_or_not_at_all() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         error,
-        json!({ "status": "user is not part of this round", "registration_id": 1 })
+        json!({ "error": error_codes::COMPETITOR_NOT_IN_ROUND, "registration_id": 1 })
     );
     let zero = json!({ "registration_id": competitors[1], "attempts": attempts(&[0]) });
     let body = json!({ "results": [good(competitors[0]), zero] });
@@ -178,7 +179,7 @@ async fn a_batch_is_applied_whole_or_not_at_all() {
     let uri = format!("{}/333-r2/batch", ROUNDS);
     let body = json!({ "results": [good(competitors[0])] });
     let (_, error) = call(&app, Method::POST, &uri, Some(DELEGATE), Some(body)).await;
-    assert_eq!(error, json!({ "status": "round is not open" }));
+    assert_eq!(error, json!({ "error": error_codes::ROUND_NOT_OPEN }));
 }
 
 async fn finish(app: &Router, round_id: &str, competitors: &[u64]) {

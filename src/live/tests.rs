@@ -8,6 +8,7 @@ use axum::{
 };
 use serde_json::{json, Value};
 
+use super::error_codes;
 use super::model::{Attempt, LiveResult};
 use super::{definition, recompute};
 use crate::route::create_router;
@@ -86,8 +87,8 @@ async fn rounds_open_lock_and_close_like_the_wca() {
     let (status, body) = put(&app, &format!("{}/333-r2/open", ROUNDS), DELEGATE).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
-        body["status"],
-        "score taking is not finished in the previous round"
+        body,
+        json!({ "error": error_codes::PREVIOUS_ROUND_NOT_FINISHED })
     );
 
     let (status, opened) = put(&app, &format!("{}/333-r1/open", ROUNDS), DELEGATE).await;
@@ -102,8 +103,11 @@ async fn rounds_open_lock_and_close_like_the_wca() {
     assert!(competitors >= 16);
     let (status, body) = put(&app, &format!("{}/333-r1/open", ROUNDS), DELEGATE).await;
     assert_eq!(
-        (status, &body["status"]),
-        (StatusCode::BAD_REQUEST, &json!("round already open"))
+        (status, body),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({ "error": error_codes::ROUND_ALREADY_OPEN })
+        )
     );
     assert_eq!(round_states(&app).await, ["open", "pending"]);
 
@@ -121,6 +125,14 @@ async fn rounds_open_lock_and_close_like_the_wca() {
         .count();
     assert_eq!(opened["rounds"][0]["total_competitors"], proceeding);
     assert_eq!(round_states(&app).await, ["locked", "open"]);
+    let (status, body) = put(&app, &format!("{}/333-r1/clear", ROUNDS), DELEGATE).await;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({ "error": error_codes::ROUND_LOCKED })
+        )
+    );
 
     let close = format!("{}/333-r2/close", ROUNDS);
     let (status, closed) = call(&app, Method::DELETE, &close, Some(DELEGATE), None).await;
@@ -139,7 +151,7 @@ async fn rounds_open_lock_and_close_like_the_wca() {
     let close = format!("{}/333-r1/close", ROUNDS);
     let (status, body) = call(&app, Method::DELETE, &close, Some(DELEGATE), None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body["status"], "round has results entered");
+    assert_eq!(body, json!({ "error": error_codes::ROUND_HAS_RESULTS }));
 
     let (status, cleared) = put(&app, &format!("{}/333-r1/clear", ROUNDS), DELEGATE).await;
     assert_eq!(status, StatusCode::OK);
@@ -329,6 +341,7 @@ async fn quitting_checks_who_should_proceed_instead() {
     let wrong = json!({ "advancing_ids": [winner] });
     let (status, body) = call(&app, Method::DELETE, &quit, Some(DELEGATE), Some(wrong)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], error_codes::ADVANCING_COMPETITORS_MISMATCH);
     assert_eq!(body["should_advance"][0]["registration_id"], next);
 
     let right = format!("{}?advancing_ids[]={}", quit, next);
@@ -360,11 +373,17 @@ async fn quitting_checks_who_should_proceed_instead() {
     let uri = format!("{}/333-r1/{}?advancing_ids[]=1", ROUNDS, next);
     let (status, body) = call(&app, Method::DELETE, &uri, Some(DELEGATE), None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body["status"], "Can't advance next for first rounds");
+    assert_eq!(
+        body,
+        json!({ "error": error_codes::CANNOT_ADVANCE_IN_FIRST_ROUND })
+    );
     let uri = format!("{}/333-r1/{}", ROUNDS, next);
     let (status, body) = call(&app, Method::DELETE, &uri, Some(DELEGATE), None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body["status"], "Cannot quit competitor with results");
+    assert_eq!(
+        body,
+        json!({ "error": error_codes::COMPETITOR_HAS_RESULTS })
+    );
 }
 
 #[tokio::test]
