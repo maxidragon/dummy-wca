@@ -767,14 +767,6 @@ impl State {
 /// Regulation 9m: competitors a round needs for each number of rounds after it.
 const MIN_COMPETITORS_PER_CLAUSE: [(&str, usize); 3] = [("9m1", 100), ("9m2", 16), ("9m3", 8)];
 
-pub fn insufficient_competitors_message(clause: &str) -> &'static str {
-    match clause {
-        "9m1" => "a round with 99 or fewer competitors must have at most two subsequent rounds",
-        "9m2" => "a round with 15 or fewer competitors must have at most one subsequent round",
-        _ => "a round with 7 or fewer competitors must not have subsequent rounds",
-    }
-}
-
 /// A competition's rounds with their live results, by round index.
 pub struct Rounds<'a> {
     pub definition: &'a Definition,

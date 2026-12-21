@@ -1,6 +1,7 @@
 //! The WCA's integrated live results API, under
 //! `/api/v1/competitions/:id/live`. Results are kept in memory, like patches.
 
+pub mod error_codes;
 pub mod model;
 pub mod page;
 pub mod writes;
@@ -152,10 +153,11 @@ pub fn find_round(definition: &Definition, round_id: &str) -> Result<usize, ApiE
         .ok_or_else(|| round_not_found(round_id))
 }
 
-fn bad_request(status: &str) -> ApiError {
+/// A 400 with one of the WCA's live error codes.
+fn bad_request(code: i64) -> ApiError {
     ApiError {
         status: StatusCode::BAD_REQUEST,
-        body: json!({ "status": status }),
+        body: json!({ "error": code }),
     }
 }
 
@@ -163,7 +165,11 @@ fn bad_request(status: &str) -> ApiError {
 /// `h` round live results. The WCA would open one, but never ranks its live
 /// results.
 fn head_to_head_refused() -> ApiError {
-    bad_request("head-to-head rounds can't be opened in live results")
+    // Not a WCA error, so it has no WCA code.
+    ApiError {
+        status: StatusCode::BAD_REQUEST,
+        body: json!({ "status": "head-to-head rounds can't be opened in live results" }),
+    }
 }
 
 /// `ActionController::ParameterMissing`.
@@ -313,20 +319,16 @@ pub async fn open_round(
         let rounds = rounds(definition, results);
         match rounds.state(index) {
             RoundState::Pending => {
-                return Err(bad_request(
-                    "score taking is not finished in the previous round",
-                ))
+                return Err(bad_request(error_codes::PREVIOUS_ROUND_NOT_FINISHED))
             }
-            RoundState::Open | RoundState::Locked => return Err(bad_request("round already open")),
+            RoundState::Open | RoundState::Locked => {
+                return Err(bad_request(error_codes::ROUND_ALREADY_OPEN))
+            }
             RoundState::Blocked => {
                 let clause = rounds
                     .insufficient_competitors_violation(index)
                     .unwrap_or_default();
-                return Err(bad_request(&format!(
-                    "regulation {}: {}",
-                    clause,
-                    model::insufficient_competitors_message(clause)
-                )));
+                return Err(bad_request(error_codes::regulation_9m_violation(clause)));
             }
             RoundState::Ready => {}
         }
@@ -389,9 +391,9 @@ fn require_open(
     index: usize,
 ) -> Result<(), ApiError> {
     match rounds(definition, results).state(index) {
-        RoundState::Locked => Err(bad_request("round is locked")),
+        RoundState::Locked => Err(bad_request(error_codes::ROUND_LOCKED)),
         RoundState::Open => Ok(()),
-        _ => Err(bad_request("round is not open")),
+        _ => Err(bad_request(error_codes::ROUND_NOT_OPEN)),
     }
 }
 
@@ -442,7 +444,7 @@ pub async fn close_round(
         require_open(definition, results, index)?;
         let round_results = &results[&round.wcif_id];
         if round.completed_competitors(round_results) > 0 {
-            return Err(bad_request("round has results entered"));
+            return Err(bad_request(error_codes::ROUND_HAS_RESULTS));
         }
         results.remove(&round.wcif_id);
         if let Source::Round(previous, _) = round.source {
@@ -516,7 +518,7 @@ fn quit(
     };
     let check_first_round = || {
         if advancing_ids.is_some() && first_round {
-            Err(bad_request("Can't advance next for first rounds"))
+            Err(bad_request(error_codes::CANNOT_ADVANCE_IN_FIRST_ROUND))
         } else {
             Ok(())
         }
@@ -526,7 +528,7 @@ fn quit(
         check_first_round()?;
     }
     if has_results() {
-        return Err(bad_request("Cannot quit competitor with results"));
+        return Err(bad_request(error_codes::COMPETITOR_HAS_RESULTS));
     }
     if !singular {
         check_first_round()?;
@@ -562,16 +564,11 @@ fn quit(
             .map(|result| result.registration_id)
             .collect();
         if *advancing_ids != should {
-            let message = if singular {
-                "The advancing competitor doesn't match who should be advancing."
-            } else {
-                "The advancing competitors don't match who should be advancing."
-            };
             let previous_round = &definition.rounds[previous.expect("only later rounds advance")];
             return Err(ApiError {
                 status: StatusCode::BAD_REQUEST,
                 body: json!({
-                    "status": message,
+                    "error": error_codes::ADVANCING_COMPETITORS_MISMATCH,
                     "should_advance": to_advance
                         .iter()
                         .map(|result| result.to_json(previous_round))

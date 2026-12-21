@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::time::Instant;
 
+use super::error_codes;
 use super::model::Attempt;
 use super::{definition, find_round, parameter_missing, recompute, require_scoretake, scoretaking};
 use crate::state::{AppState, SharedState};
@@ -155,8 +156,9 @@ fn integer(value: &Value) -> Option<i64> {
         .or_else(|| value.as_str()?.trim().parse().ok())
 }
 
-fn unprocessable(status: &str, registration_id: Option<u64>) -> ApiError {
-    let mut body = json!({ "status": status });
+/// A 422 with one of the WCA's live error codes.
+fn unprocessable(code: i64, registration_id: Option<u64>) -> ApiError {
+    let mut body = json!({ "error": code });
     if let Some(registration_id) = registration_id {
         body["registration_id"] = json!(registration_id);
     }
@@ -165,8 +167,6 @@ fn unprocessable(status: &str, registration_id: Option<u64>) -> ApiError {
         body,
     }
 }
-
-const ZERO_VALUE: &str = "Values cannot be 0, please omit them instead";
 
 fn accepted() -> ApiResult {
     Ok((StatusCode::ACCEPTED, Json(json!({ "status": "ok" }))).into_response())
@@ -184,7 +184,7 @@ fn check_entries(
     state.live.with(competition_id, |results| {
         let round_results = results.get(round_id).map(Vec::as_slice).unwrap_or_default();
         if batch && round_results.is_empty() {
-            return Err(unprocessable("round is not open", None));
+            return Err(unprocessable(error_codes::ROUND_NOT_OPEN, None));
         }
         for (registration_id, attempts) in entries {
             let shown_id = batch.then_some(*registration_id);
@@ -193,12 +193,15 @@ fn check_entries(
                 .all(|result| result.registration_id != *registration_id)
             {
                 if round_results.is_empty() {
-                    return Err(unprocessable("round is not open", None));
+                    return Err(unprocessable(error_codes::ROUND_NOT_OPEN, None));
                 }
-                return Err(unprocessable("user is not part of this round", shown_id));
+                return Err(unprocessable(
+                    error_codes::COMPETITOR_NOT_IN_ROUND,
+                    shown_id,
+                ));
             }
             if attempts.iter().any(|attempt| attempt.value == 0) {
-                return Err(unprocessable(ZERO_VALUE, shown_id));
+                return Err(unprocessable(error_codes::ZERO_ATTEMPT_VALUE, shown_id));
             }
         }
         Ok(())
