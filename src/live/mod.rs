@@ -351,26 +351,31 @@ pub async fn open_round(
             .iter()
             .map(|id| LiveResult::empty(state.live.next_id(), *id, now))
             .collect();
-        let created_rows = created.len();
         results.insert(round.wcif_id.clone(), created);
-        let mut locked_rows = 0;
         if let Source::Round(previous, _) = round.source {
             if let Some(previous) = results.get_mut(&definition.rounds[previous].wcif_id) {
                 for result in previous.iter_mut() {
                     result.locked = true;
                 }
-                locked_rows = previous.len();
             }
         }
-        let state = rounds_state(definition, results, index);
         Ok(json!({
             "status": "ok",
-            "locked_rows": locked_rows,
-            "created_rows": created_rows,
-            "state": state,
+            "rounds": rounds_with_source(definition, results, index),
         }))
     })?;
     Ok(Json(body).into_response())
+}
+
+/// The round and the one it draws its competitors from, which opening or
+/// closing it locks or unlocks, as the WCA answers both.
+fn rounds_with_source(definition: &Definition, results: &RoundResults, index: usize) -> Vec<Value> {
+    let rounds = rounds(definition, results);
+    let mut info = vec![rounds.info_json(index)];
+    if let Source::Round(previous, _) = definition.rounds[index].source {
+        info.push(rounds.info_json(previous));
+    }
+    info
 }
 
 fn rounds_state(definition: &Definition, results: &RoundResults, index: usize) -> &'static str {
@@ -439,9 +444,7 @@ pub async fn close_round(
         if round.completed_competitors(round_results) > 0 {
             return Err(bad_request("round has results entered"));
         }
-        let deleted_count = results
-            .remove(&round.wcif_id)
-            .map_or(0, |results| results.len());
+        results.remove(&round.wcif_id);
         if let Source::Round(previous, _) = round.source {
             if let Some(previous) = results.get_mut(&definition.rounds[previous].wcif_id) {
                 for result in previous.iter_mut() {
@@ -449,7 +452,10 @@ pub async fn close_round(
                 }
             }
         }
-        Ok(json!({ "status": "ok", "deleted_count": deleted_count }))
+        Ok(json!({
+            "status": "ok",
+            "rounds": rounds_with_source(definition, results, index),
+        }))
     })?;
     Ok(Json(body).into_response())
 }

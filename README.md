@@ -185,9 +185,9 @@ Every live endpoint but `GET .../rounds/:round_id` needs `scoretaking_software` 
 |---|---|
 | `GET /rounds/:round_id` | Public. The WCIF round with `round_id`, `competitors`, `results` (with `attempts` as `{value, attempt_number}`, `best`, `average`, `global_pos`, `advancing`, `advancing_questionable`, ...), `completed_competitors` and `state_hash`, which changes whenever a result does. Sent with `Cache-Control: public` and a weak `ETag` taken from `state_hash`. A request whose `If-None-Match` still matches gets an empty `304 Not Modified`. As on the WCA, competitor names and the WCIF part are not in the hash, so a change to only those keeps the old ETag. |
 | `GET /rounds` | Public. `{"rounds": [...]}`, each with its `state` and counts. |
-| `PUT /rounds/:round_id/open` | Opens a `ready` round: an empty result for everyone accepted for the event (first round) or everyone proceeding from the previous round, whose results get locked. 400 if `pending`, `blocked` or already open. |
+| `PUT /rounds/:round_id/open` | Opens a `ready` round: an empty result for everyone accepted for the event (first round) or everyone proceeding from the previous round, whose results get locked. 400 if `pending`, `blocked` or already open. Answers `{"status": "ok", "rounds": [...]}`: the round, then the round it draws its competitors from (none for a first round), each as `GET /rounds` lists it, after the change. |
 | `PUT /rounds/:round_id/clear` | Removes every attempt in an open round. |
-| `DELETE /rounds/:round_id/close` | Removes an open round's results, only if nobody has a complete result yet, and unlocks the previous round. |
+| `DELETE /rounds/:round_id/close` | Removes an open round's results, only if nobody has a complete result yet, and unlocks the previous round. Answers like `open`, with both rounds' new states. |
 | `DELETE /rounds/:round_id/:registration_id` | Quits a competitor without attempts. With `advancing_ids` (query `advancing_ids[]=` or JSON body) in a later round, they must match who should proceed instead, or 400 with `should_advance`; those then join the round. |
 | `DELETE /rounds/:round_id/bulk_quit` | The same for `registration_ids`. |
 | `GET /rounds/:round_id/next_if_quit?registration_id=` | Who would proceed in that competitor's place: nobody, one, or several when tied. |
