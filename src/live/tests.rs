@@ -64,6 +64,16 @@ async fn round_states(app: &Router) -> Vec<String> {
         .collect()
 }
 
+/// The states of the rounds an open or close answered with.
+fn response_states(body: &Value) -> Vec<String> {
+    body["rounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|round| round["state"].as_str().unwrap().to_string())
+        .collect()
+}
+
 async fn put(app: &Router, uri: &str, token: &str) -> (StatusCode, Value) {
     call(app, Method::PUT, uri, Some(token), None).await
 }
@@ -82,9 +92,13 @@ async fn rounds_open_lock_and_close_like_the_wca() {
 
     let (status, opened) = put(&app, &format!("{}/333-r1/open", ROUNDS), DELEGATE).await;
     assert_eq!(status, StatusCode::OK, "{}", opened);
-    assert_eq!(opened["state"], "open");
-    assert_eq!(opened["locked_rows"], 0);
-    let competitors = opened["created_rows"].as_u64().unwrap();
+    assert_eq!(
+        response_states(&opened),
+        ["open"],
+        "a first round has no source"
+    );
+    assert_eq!(opened["rounds"][0]["id"], "333-r1");
+    let competitors = opened["rounds"][0]["total_competitors"].as_u64().unwrap();
     assert!(competitors >= 16);
     let (status, body) = put(&app, &format!("{}/333-r1/open", ROUNDS), DELEGATE).await;
     assert_eq!(
@@ -98,18 +112,24 @@ async fn rounds_open_lock_and_close_like_the_wca() {
 
     let (status, opened) = put(&app, &format!("{}/333-r2/open", ROUNDS), DELEGATE).await;
     assert_eq!(status, StatusCode::OK, "{}", opened);
-    assert_eq!(opened["locked_rows"], competitors);
+    assert_eq!(response_states(&opened), ["open", "locked"]);
+    assert_eq!(opened["rounds"][1]["id"], "333-r1");
+    assert_eq!(opened["rounds"][1]["total_competitors"], competitors);
     let proceeding = results(&state, "333-r1")
         .iter()
         .filter(|result| result.advancing)
         .count();
-    assert_eq!(opened["created_rows"], proceeding);
+    assert_eq!(opened["rounds"][0]["total_competitors"], proceeding);
     assert_eq!(round_states(&app).await, ["locked", "open"]);
 
     let close = format!("{}/333-r2/close", ROUNDS);
     let (status, closed) = call(&app, Method::DELETE, &close, Some(DELEGATE), None).await;
     assert_eq!(status, StatusCode::OK, "{}", closed);
-    assert_eq!(closed["deleted_count"], proceeding);
+    assert_eq!(
+        response_states(&closed),
+        ["ready", "open"],
+        "the closed round and the unlocked round 1"
+    );
     assert_eq!(
         round_states(&app).await,
         ["open", "ready"],
