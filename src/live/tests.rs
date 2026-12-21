@@ -509,6 +509,57 @@ async fn bulk_quit_and_adding_back() {
 }
 
 #[tokio::test]
+async fn adding_to_a_locked_round_keeps_who_proceeds() {
+    let (state, app) = setup();
+    put(&app, &format!("{}/333-r1/open", ROUNDS), DELEGATE).await;
+    finish_round(&state, "333-r1");
+    // The slowest competitor is missing from round 1, as if added too late.
+    let missing = state.live.with(ID, |results| {
+        results
+            .get_mut("333-r1")
+            .unwrap()
+            .pop()
+            .unwrap()
+            .registration_id
+    });
+
+    let add_to_two = format!("{}/333-r2/{}", ROUNDS, missing);
+    let (status, body) = put(&app, &add_to_two, DELEGATE).await;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({ "error": error_codes::ROUND_NOT_OPEN })
+        ),
+        "round 2 is only ready"
+    );
+
+    let (status, _) = put(&app, &format!("{}/333-r2/open", ROUNDS), DELEGATE).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(round_states(&app).await, ["locked", "open"]);
+    let proceeding = |state: &SharedState| -> Vec<u64> {
+        results(state, "333-r1")
+            .iter()
+            .filter(|result| result.advancing)
+            .map(|result| result.registration_id)
+            .collect()
+    };
+    let before = proceeding(&state);
+
+    let (status, added) = put(&app, &format!("{}/333-r1/{}", ROUNDS, missing), DELEGATE).await;
+    assert_eq!(status, StatusCode::OK, "{}", added);
+    assert_eq!(added["competitor"]["id"], missing);
+    let round_one = results(&state, "333-r1");
+    let added = round_one
+        .iter()
+        .find(|result| result.registration_id == missing)
+        .expect("added to the locked round");
+    assert!(added.locked && !added.advancing);
+    assert_eq!(proceeding(&state), before);
+    assert_eq!(round_states(&app).await, ["locked", "open"]);
+}
+
+#[tokio::test]
 async fn clearing_a_competitor_removes_their_attempts() {
     let (state, app) = setup();
     put(&app, &format!("{}/333-r1/open", ROUNDS), DELEGATE).await;

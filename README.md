@@ -192,7 +192,7 @@ Every live endpoint but `GET .../rounds/:round_id` needs `scoretaking_software` 
 | `DELETE /rounds/:round_id/bulk_quit` | The same for `registration_ids`. |
 | `GET /rounds/:round_id/next_if_quit?registration_id=` | Who would proceed in that competitor's place: nobody, one, or several when tied. |
 | `GET /rounds/:round_id/addable_competitors` | Who may be added: anyone accepted (first round) or anyone from the previous round. |
-| `PUT /rounds/:round_id/:registration_id` | Adds a competitor to the round if it is open. |
+| `PUT /rounds/:round_id/:registration_id` | Adds a competitor to an open or locked round. In a locked round the new result is locked and who proceeds doesn't change. 400 `-2000` in any other state. |
 | `PUT /rounds/:round_id/:registration_id/clear` | Removes one competitor's attempts. |
 | `POST` or `PATCH /rounds/:round_id` | `{"registration_id", "attempts": [{"value", "attempt_number"}]}`: replaces that competitor's whole attempt list. |
 | `POST /rounds/:round_id/batch` | `{"results": [{"registration_id", "attempts"}]}`: the same for several competitors. One bad entry rejects the whole batch. |
