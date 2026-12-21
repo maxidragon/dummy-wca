@@ -754,8 +754,9 @@ pub async fn addable_competitors(
     Ok(Json(json!({ "registrations": registrations, "colinked_status": [] })).into_response())
 }
 
-/// `PUT /live/rounds/:round_id/:registration_id`: adds a competitor to the
-/// round if it is open; otherwise does nothing, like the WCA.
+/// `PUT /live/rounds/:round_id/:registration_id`: adds a competitor to an
+/// open or locked round, like the WCA. In a locked round, who proceeds
+/// doesn't change.
 pub async fn add_competitor(
     State(state): State<SharedState>,
     Path((competition_id, round_id, registration_id)): Path<(String, String, u64)>,
@@ -769,24 +770,26 @@ pub async fn add_competitor(
     let index = find_round(definition, &round_id)?;
     require_scoretake(&state, &ctx.competition, &ctx.caller)?;
     state.live.with(&ctx.competition.id, |results| {
-        if rounds(definition, results).state(index) != RoundState::Open {
-            return;
-        }
+        let locked = match rounds(definition, results).state(index) {
+            RoundState::Open => false,
+            RoundState::Locked => true,
+            _ => return Err(bad_request(error_codes::ROUND_NOT_OPEN)),
+        };
         let round_results = results
             .get_mut(&definition.rounds[index].wcif_id)
-            .expect("an open round has results");
+            .expect("an open or locked round has results");
         if round_results
             .iter()
             .all(|result| result.registration_id != registration_id)
         {
-            round_results.push(LiveResult::empty(
-                state.live.next_id(),
-                registration_id,
-                Utc::now(),
-            ));
-            recompute(definition, index, round_results, false);
+            let mut result = LiveResult::empty(state.live.next_id(), registration_id, Utc::now());
+            result.locked = locked;
+            round_results.push(result);
+            // The next round is already open, so who proceeds stays as it was.
+            recompute(definition, index, round_results, locked);
         }
-    });
+        Ok(())
+    })?;
     Ok(Json(json!({ "status": "ok", "competitor": registration.to_live_json() })).into_response())
 }
 
