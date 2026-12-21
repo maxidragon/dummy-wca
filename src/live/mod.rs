@@ -349,6 +349,9 @@ pub async fn open_round(
                 .map(|result| result.registration_id)
                 .collect(),
         };
+        if proceeding.is_empty() {
+            return Err(bad_request(error_codes::NO_COMPETITORS_ADVANCING));
+        }
         let created: Vec<LiveResult> = proceeding
             .iter()
             .map(|id| LiveResult::empty(state.live.next_id(), *id, now))
@@ -532,6 +535,14 @@ fn quit(
     }
     if !singular {
         check_first_round()?;
+    }
+    // Emptying a later round would leave the previous one locked with nobody
+    // proceeding, which closing the round avoids by unlocking it.
+    let empties_round = round_results
+        .iter()
+        .all(|result| quitting.contains(&result.registration_id));
+    if advancing_ids.is_none() && !first_round && empties_round {
+        return Err(bad_request(error_codes::QUITTING_EMPTIES_ROUND));
     }
 
     let previous = match round.source {
