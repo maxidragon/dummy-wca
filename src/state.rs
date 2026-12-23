@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 
 use crate::generator::{self, Competition, GeneratorConfig};
+use crate::return_address::AllowedReturnAddresses;
 
 pub type SharedState = Arc<AppState>;
 
@@ -22,6 +23,8 @@ pub struct Settings {
     pub api_rate_limit_per_minute: u32,
     /// How long after its 202 a live results write is applied.
     pub live_result_delay_ms: u64,
+    /// Where the authorize page may send the browser back to.
+    pub allowed_return_addresses: AllowedReturnAddresses,
 }
 
 impl Default for Settings {
@@ -52,6 +55,10 @@ impl Settings {
             token_lifetime_seconds: number("TOKEN_LIFETIME_SECONDS", 7200, 1)?,
             api_rate_limit_per_minute: number("API_RATE_LIMIT_PER_MINUTE", 60, 0)?,
             live_result_delay_ms: number("LIVE_RESULT_DELAY_MS", 500, 0)?.into(),
+            allowed_return_addresses: AllowedReturnAddresses::parse(
+                &get("ALLOWED_RETURN_ADDRESSES").unwrap_or_default(),
+            )
+            .map_err(|err| format!("ALLOWED_RETURN_ADDRESSES: {}", err))?,
         })
     }
 }

@@ -828,6 +828,61 @@ async fn authorize_page_keeps_the_state_for_the_redirect() {
     assert!(page.as_str().unwrap().contains("abc-123"));
 }
 
+#[tokio::test]
+async fn authorize_page_returns_only_to_allowed_addresses() {
+    let authorize = |address: &str| {
+        format!(
+            "/oauth/authorize?redirect_uri={}&scope=public&response_type=code\
+             &client_id=example-application-id",
+            address
+        )
+    };
+    let any = app();
+    let (status, body) = get(&any, &authorize("javascript:void(0)"), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "invalid_redirect_uri");
+
+    let settings = Settings::from_vars(|key| {
+        (key == "ALLOWED_RETURN_ADDRESSES").then(|| "https://panel.example.com".to_string())
+    })
+    .unwrap();
+    let listed = create_router(Arc::new(
+        AppState::new(pinned("2026-10-26")).with_settings(settings),
+    ));
+    let (status, page) = get(
+        &listed,
+        &authorize("https://panel.example.com/auth/login"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page
+        .as_str()
+        .unwrap()
+        .contains("https://panel.example.com/auth/login"));
+    let other = authorize("https://example.org/auth/login");
+    assert_eq!(get(&any, &other, None).await.0, StatusCode::OK);
+    assert_eq!(get(&listed, &other, None).await.0, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn website_pages_say_they_exist_only_on_the_real_wca() {
+    for page in [
+        "/competitions/DummyCubingOpen2026",
+        "/competitions/DummyCubingOpen2026/edit",
+        "/competitions/DummyCubingOpen2026/registrations/edit",
+        "/competitions/DummyCubingOpen2026/live/rounds/333-r1",
+        "/persons/2012VAQR01",
+    ] {
+        let (status, body) = get(&app(), page, None).await;
+        assert_eq!(status, StatusCode::OK, "{}", page);
+        assert!(body
+            .as_str()
+            .unwrap()
+            .contains("This page exists only on the real WCA website"));
+    }
+}
+
 // S256_CHALLENGE is base64url(SHA-256(VERIFIER)), worked out outside Rust.
 const VERIFIER: &str = "dBjftJeZ4CVP-mJ92K1qW-g7wEnzyW2eGO40wjPsUEo";
 const S256_CHALLENGE: &str = "qzQb9tSSnS0U71xfMidDXx1f5DWgBrv-BVcnFnWJC8E";

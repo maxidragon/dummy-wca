@@ -10,7 +10,7 @@ use crate::handler::{
     get_event_results_handler, get_generated_handler, get_me_handler, get_person_handler,
     get_public_wcif_handler, get_records_handler, get_token_handler, get_user_by_wca_id_handler,
     get_wcif_handler, get_wcif_v2_handler, patch_wcif_handler, reset_handler,
-    search_users_by_path_handler, search_users_handler,
+    search_users_by_path_handler, search_users_handler, wca_only_handler,
 };
 use crate::live;
 use crate::state::SharedState;
@@ -35,6 +35,21 @@ fn v1_router(state: SharedState) -> Router<SharedState> {
         )
         .merge(live_router())
         .route_layer(middleware::from_fn_with_state(state, v1::rate_limit))
+}
+
+/// Pages of the WCA website that apps link to.
+fn website_router() -> Router<SharedState> {
+    [
+        "/competitions/:id",
+        "/competitions/:id/edit",
+        "/competitions/:id/registrations/edit",
+        "/competitions/:id/live/rounds/:round_id",
+        "/persons/:wca_id",
+    ]
+    .into_iter()
+    .fold(Router::new(), |router, page| {
+        router.route(page, get(wca_only_handler))
+    })
 }
 
 /// The WCA's live results API, under `/api/v1/competitions/:id/live`.
@@ -86,6 +101,7 @@ fn live_router() -> Router<SharedState> {
 pub fn create_router(state: SharedState) -> Router {
     Router::new()
         .merge(v1_router(state.clone()))
+        .merge(website_router())
         .route("/", get(index_handler))
         .route("/dummy/competitions", post(create_handler))
         .route("/dummy/competitions/:id/delete", post(remove_handler))
