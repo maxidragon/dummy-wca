@@ -93,9 +93,15 @@ Returns the current user information. Requires the `Authorization` header to be 
 
 Redirects to the page that asks to choose the user. Choosing one sends the browser to `redirect_uri` with `code`, and with `state` if the request had one. The code carries the requested `scope` (`public` if none); an unknown scope gives 400, as on the WCA.
 
+`redirect_uri` must be an http or https address, and one of `ALLOWED_RETURN_ADDRESSES` when that is set (see [Settings](#settings)). Anything else gives 400 `invalid_redirect_uri`.
+
 There are two clients, as in the WCA's staging seed: `example-application-id` (confidential) and `example-application-id-public` (public, for apps that can't keep a secret).
 
 Either client may use PKCE: send `code_challenge` with `code_challenge_method` `plain` or `S256`, and the code carries the challenge. As in the WCA's Doorkeeper, a challenge without one of those methods gives 400 `invalid_code_challenge_method`, and a method without a challenge is ignored.
+
+### Pages of the WCA website
+
+`/competitions/:id`, `/competitions/:id/edit`, `/competitions/:id/registrations/edit`, `/competitions/:id/live/rounds/:round_id` and `/persons/:wca_id` answer with a page saying that they exist only on the real WCA website, so links from an app don't end in an empty 404.
 
 ### `POST /oauth/token`
 
@@ -238,6 +244,7 @@ Set these environment variables when starting the server (e.g. in `docker-compos
 | `GENERATED_SCORETAKING_SOFTWARE` | `internal` | `external`, `wca_live` or `internal`, as the WCA's `scoretaking_software`. The WCA's own default is `external`; this one defaults to `internal` so the generated competition can be scoretaken through the live results API. |
 | `PORT` | `3000` | Port to listen on. |
 | `TOKEN_LIFETIME_SECONDS` | `7200` | How long a token from `POST /oauth/token` lasts. |
+| `ALLOWED_RETURN_ADDRESSES` | any http or https address | Comma-separated addresses `GET /oauth/authorize` may send the browser back to. `https://panel.example.com` allows every page of that site, `https://panel.example.com/auth/login` only that page. Set it on a server other people can reach. |
 | `LIVE_RESULT_DELAY_MS` | `500` | How long after its 202 a live results write is applied. 0 applies it before answering. |
 | `API_RATE_LIMIT_PER_MINUTE` | `60` | Requests per minute per client to each `/api/v1` controller. 0 turns the limit off. |
 | `GENERATED_EVENTS_PER_REGISTRATION_LIMIT` | none | The most events one registration may have, enforced by `PATCH /api/v1/registrations/:id`. |

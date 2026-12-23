@@ -74,12 +74,35 @@ impl IntoResponse for AuthorizeTemplate {
     }
 }
 
+#[derive(Template)]
+#[template(path = "wca_only.html")]
+struct WcaOnlyTemplate;
+
+/// Stands in for the WCA website's own pages, which apps link to.
+pub async fn wca_only_handler() -> Response {
+    match WcaOnlyTemplate.render() {
+        Ok(html) => Html(html).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
 pub async fn code_handler(
+    State(state): State<SharedState>,
     params: Query<OauthRequestOptions>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     if !auth::is_client(&params.client_id) {
         return Err(error(StatusCode::NOT_FOUND, "Invalid client_id"));
     }
+    let Some(redirect_uri) = state
+        .settings
+        .allowed_return_addresses
+        .check(&params.redirect_uri)
+    else {
+        return Err(oauth_error(
+            "invalid_redirect_uri",
+            "The requested redirect uri is malformed or doesn't match client redirect URI.",
+        ));
+    };
     let Some(scopes) = auth::parse_scopes(params.scope.as_deref().unwrap_or_default()) else {
         return Err(error(
             StatusCode::BAD_REQUEST,
@@ -88,7 +111,7 @@ pub async fn code_handler(
     };
     let challenge = code_challenge(&params)?;
     let template = AuthorizeTemplate {
-        redirect_uri: params.redirect_uri.clone(),
+        redirect_uri: redirect_uri.into(),
         state: params.state.clone().unwrap_or_default(),
         code_suffix: auth::code_suffix(&scopes, challenge),
         accounts: &ACCOUNTS,
