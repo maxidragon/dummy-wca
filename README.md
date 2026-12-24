@@ -69,15 +69,23 @@ Returns the version 2 WCIF of a competition. For the generated competition, a re
 
 ### `PATCH /api/v0/competitions/:id/wcif`
 
-Saves `persons` and replaces `schedule`, `events` and `extensions` in memory. Every later WCIF request for that competition includes them, until a restart or `POST /dummy/reset`. The body may also contain `id` and `formatVersion`, and assignments may point at groups in the same body's `schedule`. Anything else, or an assignment to an unknown activity id, gives 400.
+Saves `persons` and replaces `schedule`, `events` and `extensions` in memory. Every later WCIF request for that competition includes them, until a restart or `POST /dummy/reset`. The body may also contain `id` and `formatVersion`, and assignments may point at groups in the same body's `schedule`. Anything else gives 400. An assignment to an activity that isn't in the schedule gives 422 `{"error": "Cannot create assignment for non-existent activity with id 12"}`, as on the WCA.
 
 Like the WCA, persons are matched by `wcaUserId`, not `registrantId` (which is `null` for pending and deleted registrations), and only their `assignments`, `roles` and `extensions` are saved. A person matching nobody in the competition is skipped, so sending the WCIF's `persons` back unchanged works.
+
+A `schedule` is checked as the WCA saves one, and the first problem refuses the whole PATCH:
+
+- Every venue, room and activity needs the properties the WCA's JSON schema requires (an activity's `id`, `name`, `activityCode`, `startTime`, `endTime` and `childActivities`). Otherwise 400 `{"status": "Error while saving WCIF", "error": "The property '#/schedule/venues/0/rooms/0/activities/3' did not contain a required property of 'endTime'"}`.
+- `startDate` and `numberOfDays` must be the competition's, or 422 `{"error": "Wrong start date for competition"}` (or `number of days`).
+- Each activity, a parent before its groups, gets the WCA's validations. A failure answers 400 `{"status": "Error while saving WCIF", "error": "Validation failed: End time should be before parent's end_time"}`. They are: a group within its parent; the end not before the start (an activity may last no time at all); within the competition, which on the WCA runs from midnight at UTC+14 on the first day to midnight at UTC−12 after the last, whatever the venue's timezone; an id used once in its room; a known activity code (`other-` takes `registration`, `checkin`, `multi`, `breakfast`, `lunch`, `dinner`, `awards`, `unofficial`, `misc`, `tutorial`, `setup` or `teardown`), naming a round the competition has, with a group's event and round those of its parent.
+
+The WCA finds an activity again by its id in the same room, and a group in the same parent. One that is left out, or moved to another room or parent, is deleted with everybody's assignments to it and its groups; in its new place it starts with none. Persons in the same PATCH are saved after the schedule, so the assignments they are sent with stand. To move a round to another room without losing them, send the `persons` along.
 
 Requires the `Authorization` header to be set to `Bearer <token>` of a user who can manage the competition.
 
 ### `PUT /api/v0/competitions/wcif/check`
 
-Answers as `PATCH` would for the competition in the body's `id`, and saves nothing.
+Answers as `PATCH` would for the competition in the body's `id`, and saves nothing, with one difference that the WCA has too: of a `schedule` it checks only the JSON schema, answering 400 with a list of errors (`["The property '#/schedule/...' did not contain a required property of 'endTime'"]`). A schedule the check accepts can still be refused by the `PATCH`.
 
 Requires the `Authorization` header to be set to `Bearer <token>` of a user who can manage the competition.
 

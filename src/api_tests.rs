@@ -552,10 +552,21 @@ async fn patch_saves_schedule_with_assignments_to_its_new_groups() {
     let (_, wcif) = get(&app, &uri, Some(DELEGATE)).await;
     let mut schedule = wcif["schedule"].clone();
     let new_group = 987_654;
-    schedule["venues"][0]["rooms"][0]["activities"][0]["childActivities"]
+    let round = schedule["venues"][0]["rooms"][0]["activities"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"id": new_group, "name": "New group", "activityCode": "333-r1-g9"}));
+        .iter_mut()
+        .find(|activity| activity["activityCode"] == "333-r1")
+        .unwrap();
+    let group = json!({
+        "id": new_group,
+        "name": "New group",
+        "activityCode": "333-r1-g9",
+        "startTime": round["startTime"],
+        "endTime": round["endTime"],
+        "childActivities": [],
+    });
+    round["childActivities"].as_array_mut().unwrap().push(group);
     let user_id = wcif["persons"][0]["wcaUserId"].clone();
 
     let (status, _) = call(
@@ -619,7 +630,6 @@ async fn patch_rejects_bad_bodies() {
         json!({ "id": ID, "schedule": {} }),
         json!({ "id": ID, "persons": {} }),
         json!({ "id": ID, "persons": ["not a person"] }),
-        json!({ "id": ID, "persons": [{ "wcaUserId": user_id, "assignments": [{ "activityId": 99999, "assignmentCode": "competitor" }] }] }),
         json!({ "id": ID, "persons": [{ "wcaUserId": user_id, "assignments": [{ "activityId": group }] }] }),
     ];
     for body in bad_bodies {
@@ -633,6 +643,14 @@ async fn patch_rejects_bad_bodies() {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{} -> {}", body, error);
     }
+    // The WCA's BadApiParameter
+    let unknown = json!({ "id": ID, "persons": [{ "wcaUserId": user_id, "assignments": [{ "activityId": 99999, "assignmentCode": "competitor" }] }] });
+    let (status, error) = call(&app, Method::PATCH, &uri, Some(DELEGATE), Some(unknown)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        error,
+        json!({"error": "Cannot create assignment for non-existent activity with id 99999"})
+    );
     assert_eq!(
         get(&app, "/dummy/generated", None).await.1["patchedPersons"],
         0
@@ -1504,4 +1522,332 @@ async fn public_search_lists_latest_first_and_pages() {
 async fn managed_list_still_needs_a_token() {
     let (status, _) = get(&app(), "/api/v0/competitions?managed_by_me=true", None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+/// Every activity id under `activity`, its own included.
+fn ids_within(activity: &Value) -> Vec<i64> {
+    let mut ids = vec![activity["id"].as_i64().unwrap()];
+    for child in activity["childActivities"].as_array().unwrap() {
+        ids.extend(ids_within(child));
+    }
+    ids
+}
+
+fn all_assignments(wcif: &Value) -> impl Iterator<Item = &Value> {
+    wcif["persons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|person| person["assignments"].as_array().unwrap())
+}
+
+/// How many assignments point at one of `ids`.
+fn assignments_to(wcif: &Value, ids: &[i64]) -> usize {
+    all_assignments(wcif)
+        .filter(|assignment| ids.contains(&assignment["activityId"].as_i64().unwrap()))
+        .count()
+}
+
+/// Where the first round with groups and assignments is in the first room.
+async fn wcif_with_assigned_round(app: &Router) -> (Value, usize) {
+    let (_, wcif) = get(
+        app,
+        &format!("/api/v0/competitions/{}/wcif/version/2", ID),
+        Some(DELEGATE),
+    )
+    .await;
+    let index = wcif["schedule"]["venues"][0]["rooms"][0]["activities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|activity| {
+            !activity["childActivities"].as_array().unwrap().is_empty()
+                && assignments_to(&wcif, &ids_within(activity)) > 0
+        })
+        .unwrap();
+    (wcif, index)
+}
+
+/// The schedule with a change to the round at `index` of the first room.
+fn with_round(wcif: &Value, index: usize, change: impl Fn(&mut Value)) -> Value {
+    let mut schedule = wcif["schedule"].clone();
+    change(&mut schedule["venues"][0]["rooms"][0]["activities"][index]);
+    schedule
+}
+
+fn shifted(time: &Value, minutes: i64) -> Value {
+    let time = chrono::DateTime::parse_from_rfc3339(time.as_str().unwrap()).unwrap()
+        + chrono::Duration::minutes(minutes);
+    json!(time.to_utc().format("%Y-%m-%dT%H:%M:%SZ").to_string())
+}
+
+#[tokio::test]
+async fn patch_refuses_what_the_wca_refuses_and_check_does_not() {
+    let app = app();
+    let uri = format!("/api/v0/competitions/{}/wcif", ID);
+    let (wcif, index) = wcif_with_assigned_round(&app).await;
+    let edit = |change: fn(&mut Value)| with_round(&wcif, index, change);
+
+    let group_late = edit(|round| {
+        let last = round["childActivities"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap();
+        last["endTime"] = shifted(&last["endTime"], 5);
+    });
+    let group_early = edit(|round| {
+        let first = &mut round["childActivities"][0];
+        first["startTime"] = shifted(&first["startTime"], -5);
+    });
+    let backwards = edit(|round| {
+        round["endTime"] = shifted(&round["startTime"], -5);
+    });
+    let days_later = edit(|round| {
+        round["startTime"] = shifted(&round["startTime"], 3 * 24 * 60);
+        round["endTime"] = shifted(&round["endTime"], 3 * 24 * 60);
+    });
+    let mut moved_dates = wcif["schedule"].clone();
+    moved_dates["startDate"] = json!("2026-10-27");
+
+    let invalid = |message: &str| {
+        (
+            StatusCode::BAD_REQUEST,
+            json!({"status": "Error while saving WCIF", "error": format!("Validation failed: {}", message)}),
+        )
+    };
+    let cases = [
+        (
+            group_late,
+            invalid("End time should be before parent's end_time"),
+        ),
+        (
+            group_early,
+            invalid("Start time should be after parent's start_time"),
+        ),
+        // The round fails before its groups do.
+        (backwards, invalid("End time should be after start_time")),
+        (
+            days_later,
+            invalid("End time should be before competition's end_time"),
+        ),
+        (
+            moved_dates,
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                json!({"error": "Wrong start date for competition"}),
+            ),
+        ),
+    ];
+    for (schedule, expected) in cases {
+        let body = json!({"id": ID, "formatVersion": "2.1.1", "schedule": schedule});
+        // The WCA's check validates the JSON schema only.
+        let (status, _) = call(
+            &app,
+            Method::PUT,
+            "/api/v0/competitions/wcif/check",
+            Some(DELEGATE),
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let answer = call(&app, Method::PATCH, &uri, Some(DELEGATE), Some(body)).await;
+        assert_eq!(answer, expected);
+    }
+    let (_, after) = get(&app, &format!("{}/version/2", uri), Some(DELEGATE)).await;
+    assert_eq!(after["schedule"], wcif["schedule"]);
+
+    // A missing time breaks the schema, which the check does see.
+    let no_end = edit(|round| {
+        round.as_object_mut().unwrap().remove("endTime");
+    });
+    let body = json!({"id": ID, "schedule": no_end});
+    let message = format!(
+        "The property '#/schedule/venues/0/rooms/0/activities/{}' did not contain a required property of 'endTime'",
+        index
+    );
+    let (status, errors) = call(
+        &app,
+        Method::PUT,
+        "/api/v0/competitions/wcif/check",
+        Some(DELEGATE),
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(
+        (status, errors),
+        (StatusCode::BAD_REQUEST, json!([message]))
+    );
+    let answer = call(&app, Method::PATCH, &uri, Some(DELEGATE), Some(body)).await;
+    assert_eq!(
+        answer,
+        (
+            StatusCode::BAD_REQUEST,
+            json!({"status": "Error while saving WCIF", "error": message})
+        )
+    );
+}
+
+/// The schedule with the round at `index` of the first room moved to the
+/// second, at the same times.
+fn moved_to_second_room(wcif: &Value, index: usize) -> Value {
+    let mut schedule = wcif["schedule"].clone();
+    let rooms = schedule["venues"][0]["rooms"].as_array_mut().unwrap();
+    let round = rooms[0]["activities"].as_array_mut().unwrap().remove(index);
+    rooms[1]["activities"].as_array_mut().unwrap().push(round);
+    schedule
+}
+
+#[tokio::test]
+async fn a_round_moved_to_another_room_loses_its_assignments() {
+    let app = app();
+    let uri = format!("/api/v0/competitions/{}/wcif/version/2", ID);
+    let (wcif, index) = wcif_with_assigned_round(&app).await;
+    let ids = ids_within(&wcif["schedule"]["venues"][0]["rooms"][0]["activities"][index]);
+    let total = all_assignments(&wcif).count();
+    let moved = assignments_to(&wcif, &ids);
+    let schedule = moved_to_second_room(&wcif, index);
+
+    let (status, _) = call(
+        &app,
+        Method::PATCH,
+        &format!("/api/v0/competitions/{}/wcif", ID),
+        Some(DELEGATE),
+        Some(json!({"id": ID, "schedule": schedule})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, after) = get(&app, &uri, Some(DELEGATE)).await;
+    assert_eq!(after["schedule"], schedule);
+    assert_eq!(assignments_to(&after, &ids), 0);
+    assert!(moved > 0);
+    assert_eq!(all_assignments(&after).count(), total - moved);
+}
+
+#[tokio::test]
+async fn persons_in_the_same_patch_keep_a_moved_rounds_assignments() {
+    let app = app();
+    let uri = format!("/api/v0/competitions/{}/wcif/version/2", ID);
+    let (wcif, index) = wcif_with_assigned_round(&app).await;
+    let ids = ids_within(&wcif["schedule"]["venues"][0]["rooms"][0]["activities"][index]);
+    let assigned: Vec<Value> = wcif["persons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|person| {
+            person["assignments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|assignment| ids.contains(&assignment["activityId"].as_i64().unwrap()))
+        })
+        .cloned()
+        .collect();
+    assert!(assigned.len() >= 2);
+    // One of them is sent as they were, the others aren't sent.
+    let sent = &assigned[0];
+
+    let (status, _) = call(
+        &app,
+        Method::PATCH,
+        &format!("/api/v0/competitions/{}/wcif", ID),
+        Some(DELEGATE),
+        Some(json!({
+            "id": ID,
+            "schedule": moved_to_second_room(&wcif, index),
+            "persons": [sent],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, after) = get(&app, &uri, Some(DELEGATE)).await;
+    let person = |user_id: &Value| {
+        after["persons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|person| &person["wcaUserId"] == user_id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        person(&sent["wcaUserId"])["assignments"],
+        sent["assignments"]
+    );
+    for other in &assigned[1..] {
+        let kept = person(&other["wcaUserId"]);
+        let expected: Vec<&Value> = other["assignments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|assignment| !ids.contains(&assignment["activityId"].as_i64().unwrap()))
+            .collect();
+        assert_eq!(kept["assignments"], json!(expected));
+    }
+}
+
+#[tokio::test]
+async fn a_group_left_out_loses_its_assignments_and_cannot_get_new_ones() {
+    let app = app();
+    let uri = format!("/api/v0/competitions/{}/wcif", ID);
+    let (wcif, index) = wcif_with_assigned_round(&app).await;
+    let round = &wcif["schedule"]["venues"][0]["rooms"][0]["activities"][index];
+    // A group somebody is assigned to.
+    let (position, group_id) = round["childActivities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|group| group["id"].as_i64().unwrap())
+        .enumerate()
+        .find(|(_, id)| assignments_to(&wcif, &[*id]) > 0)
+        .unwrap();
+    let schedule = with_round(&wcif, index, |round| {
+        round["childActivities"]
+            .as_array_mut()
+            .unwrap()
+            .remove(position);
+    });
+    let person = wcif["persons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|person| {
+            person["assignments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|assignment| assignment["activityId"] == group_id)
+        })
+        .unwrap();
+
+    // Sent back with the group, the person is refused, and nothing is saved.
+    let answer = call(
+        &app,
+        Method::PATCH,
+        &uri,
+        Some(DELEGATE),
+        Some(json!({"id": ID, "schedule": schedule, "persons": [person]})),
+    )
+    .await;
+    assert_eq!(
+        answer,
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({"error": format!("Cannot create assignment for non-existent activity with id {}", group_id)})
+        )
+    );
+    let (_, unchanged) = get(&app, &format!("{}/version/2", uri), Some(DELEGATE)).await;
+    assert_eq!(unchanged, wcif);
+
+    let (status, _) = call(
+        &app,
+        Method::PATCH,
+        &uri,
+        Some(DELEGATE),
+        Some(json!({"id": ID, "schedule": schedule})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, after) = get(&app, &format!("{}/version/2", uri), Some(DELEGATE)).await;
+    assert_eq!(assignments_to(&after, &[group_id]), 0);
 }

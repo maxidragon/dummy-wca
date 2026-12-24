@@ -33,6 +33,7 @@ use crate::schema::{
 use crate::state::SharedState;
 
 use crate::utils::read_json_file;
+use crate::wcif_schedule::{self, Refusal};
 
 type ApiResult = Result<Response, (StatusCode, Json<Value>)>;
 
@@ -716,6 +717,61 @@ fn activity_ids(activities: &Value, ids: &mut HashSet<i64>) {
     }
 }
 
+/// Why a PATCH or check is refused: dummy-wca's own reasons, and the WCA's.
+enum PatchError {
+    /// Answered with this server's own `{"status": "error", "message"}`.
+    Dummy(String),
+    Wca(Refusal),
+}
+
+impl From<String> for PatchError {
+    fn from(message: String) -> Self {
+        PatchError::Dummy(message)
+    }
+}
+
+impl From<&str> for PatchError {
+    fn from(message: &str) -> Self {
+        PatchError::Dummy(message.to_string())
+    }
+}
+
+impl From<Refusal> for PatchError {
+    fn from(refusal: Refusal) -> Self {
+        PatchError::Wca(refusal)
+    }
+}
+
+/// Which endpoint answers: they word the WCA's errors differently.
+#[derive(Clone, Copy, PartialEq)]
+enum PatchMode {
+    /// `PATCH .../wcif`, which saves.
+    Save,
+    /// `PUT .../wcif/check`, which only validates the JSON schema.
+    Check,
+}
+
+impl PatchError {
+    /// The WCA's status and body for each kind of refusal.
+    fn response(self, mode: PatchMode) -> (StatusCode, Json<Value>) {
+        match self {
+            PatchError::Dummy(message) => error(StatusCode::BAD_REQUEST, &message),
+            // The check answers with the list of schema errors.
+            PatchError::Wca(Refusal::Schema(message)) if mode == PatchMode::Check => {
+                (StatusCode::BAD_REQUEST, Json(json!([message])))
+            }
+            PatchError::Wca(Refusal::Schema(message) | Refusal::Invalid(message)) => (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"status": "Error while saving WCIF", "error": message})),
+            ),
+            PatchError::Wca(Refusal::BadParameter(message)) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"error": message})),
+            ),
+        }
+    }
+}
+
 /// What a PATCH body would change, once checked.
 struct ValidPatch {
     persons: Vec<serde_json::Map<String, Value>>,
@@ -725,27 +781,45 @@ struct ValidPatch {
 
 /// Checks a PATCH body against the competition's WCIF as it stands. `id` and
 /// `formatVersion` may be sent; everything else must be something to save.
-fn validate_patch(id: &str, body: &Value, base: &Value) -> Result<ValidPatch, String> {
+/// A check validates the schedule's shape only, as the WCA's does.
+fn validate_patch(
+    id: &str,
+    body: &Value,
+    base: &Value,
+    mode: PatchMode,
+) -> Result<ValidPatch, PatchError> {
     let body = body.as_object().ok_or("The body must be a WCIF object")?;
     if let Some(unsupported) = body.keys().find(|key| {
         !["id", "formatVersion", "persons"].contains(&key.as_str())
             && !PATCHABLE_KEYS.contains(&key.as_str())
     }) {
-        return Err(format!("dummy-wca can not patch {:?}", unsupported));
+        return Err(format!("dummy-wca can not patch {:?}", unsupported).into());
     }
     if body.get("id").is_some_and(|body_id| body_id != id) {
-        return Err(format!("The WCIF id does not match {}", id));
+        return Err(format!("The WCIF id does not match {}", id).into());
     }
     if let Some(schedule) = body.get("schedule") {
         if !schedule["venues"].is_array() {
-            return Err("schedule needs venues".to_string());
+            return Err("schedule needs venues".into());
         }
+        wcif_schedule::check_shape(schedule)?;
     }
     for key in ["events", "extensions"] {
         if body.get(key).is_some_and(|value| !value.is_array()) {
-            return Err(format!("{} must be an array", key));
+            return Err(format!("{} must be an array", key).into());
         }
     }
+    // The WCA saves the schedule before persons, after events.
+    let replaced = match body.get("schedule") {
+        Some(schedule) => {
+            if mode == PatchMode::Save {
+                let events = body.get("events").unwrap_or(&base["events"]);
+                wcif_schedule::check(schedule, events, &base["schedule"])?;
+            }
+            wcif_schedule::replaced_activity_ids(&base["schedule"], schedule)
+        }
+        None => HashSet::new(),
+    };
     let document = PATCHABLE_KEYS
         .iter()
         .filter_map(|key| body.get(*key).map(|value| (key.to_string(), value.clone())))
@@ -788,6 +862,7 @@ fn validate_patch(id: &str, body: &Value, base: &Value) -> Result<ValidPatch, St
         };
         saved.push(saved_person(person, user_id, &known_activities)?);
     }
+    drop_replaced_assignments(base, &replaced, &mut saved);
     Ok(ValidPatch {
         persons: saved,
         document,
@@ -800,7 +875,7 @@ fn saved_person(
     person: &serde_json::Map<String, Value>,
     user_id: i64,
     known_activities: &HashSet<i64>,
-) -> Result<serde_json::Map<String, Value>, String> {
+) -> Result<serde_json::Map<String, Value>, PatchError> {
     if let Some(assignments) = person.get("assignments") {
         for assignment in assignments
             .as_array()
@@ -810,13 +885,17 @@ fn saved_person(
                 .as_i64()
                 .ok_or("Every assignment needs an activityId")?;
             if !known_activities.contains(&activity_id) {
-                return Err(format!("No activity has id {}", activity_id));
+                return Err(Refusal::BadParameter(format!(
+                    "Cannot create assignment for non-existent activity with id {}",
+                    activity_id
+                ))
+                .into());
             }
             if !assignment["assignmentCode"].is_string() {
-                return Err("Every assignment needs an assignmentCode".to_string());
+                return Err("Every assignment needs an assignmentCode".into());
             }
             if !(assignment["stationNumber"].is_null() || assignment["stationNumber"].is_i64()) {
-                return Err("stationNumber must be a number or null".to_string());
+                return Err("stationNumber must be a number or null".into());
             }
         }
     }
@@ -830,12 +909,64 @@ fn saved_person(
     Ok(saved)
 }
 
-/// Who is asking and what they sent, checked as for a real save.
+/// The WCA deletes the assignments of an activity it deletes: one left out
+/// of the schedule, or moved to another room or parent. Everyone keeps the
+/// rest of theirs. Persons sent with `assignments` already have the ones
+/// they keep.
+fn drop_replaced_assignments(
+    base: &Value,
+    replaced: &HashSet<i64>,
+    saved: &mut Vec<serde_json::Map<String, Value>>,
+) {
+    if replaced.is_empty() {
+        return;
+    }
+    for person in base["persons"].as_array().into_iter().flatten() {
+        let (Some(user_id), Some(assignments)) = (
+            person["wcaUserId"].as_i64(),
+            person["assignments"].as_array(),
+        ) else {
+            continue;
+        };
+        let is_replaced = |assignment: &Value| {
+            assignment["activityId"]
+                .as_i64()
+                .is_some_and(|id| replaced.contains(&id))
+        };
+        if !assignments.iter().any(is_replaced) {
+            continue;
+        }
+        let kept: Vec<Value> = assignments
+            .iter()
+            .filter(|assignment| !is_replaced(assignment))
+            .cloned()
+            .collect();
+        match saved
+            .iter_mut()
+            .find(|sent| sent["wcaUserId"].as_i64() == Some(user_id))
+        {
+            Some(sent) if sent.contains_key("assignments") => {}
+            Some(sent) => {
+                sent.insert("assignments".to_string(), Value::from(kept));
+            }
+            None => {
+                let mut patch = serde_json::Map::new();
+                patch.insert("wcaUserId".to_string(), Value::from(user_id));
+                patch.insert("assignments".to_string(), Value::from(kept));
+                saved.push(patch);
+            }
+        }
+    }
+}
+
+/// Who is asking and what they sent, checked as for a real save, or as the
+/// check does.
 fn checked_patch(
     state: &SharedState,
     id: &str,
     bearer_token: Option<TypedHeader<headers::Authorization<Bearer>>>,
     body: &Value,
+    mode: PatchMode,
 ) -> Result<ValidPatch, (StatusCode, Json<Value>)> {
     let token_str = bearer_token
         .as_ref()
@@ -864,7 +995,7 @@ fn checked_patch(
     };
 
     state.apply_patches(id, &mut base);
-    validate_patch(id, body, &base).map_err(|message| error(StatusCode::BAD_REQUEST, &message))
+    validate_patch(id, body, &base, mode).map_err(|refusal| refusal.response(mode))
 }
 
 pub async fn patch_wcif_handler(
@@ -873,7 +1004,7 @@ pub async fn patch_wcif_handler(
     bearer_token: Option<TypedHeader<headers::Authorization<Bearer>>>,
     Json(body): Json<Value>,
 ) -> ApiResult {
-    let patch = checked_patch(&state, &id, bearer_token, &body)?;
+    let patch = checked_patch(&state, &id, bearer_token, &body, PatchMode::Save)?;
     state.save_patch(&id, patch.persons, patch.document);
     Ok(Json(json!({"status": "Successfully saved WCIF"})).into_response())
 }
@@ -889,7 +1020,7 @@ pub async fn check_wcif_handler(
         .as_str()
         .ok_or_else(|| error(StatusCode::BAD_REQUEST, "The WCIF needs an id"))?
         .to_string();
-    checked_patch(&state, &id, bearer_token, &body)?;
+    checked_patch(&state, &id, bearer_token, &body, PatchMode::Check)?;
     Ok(Json(json!({"status": "The WCIF is valid"})).into_response())
 }
 
