@@ -9,6 +9,7 @@ mod schema;
 mod state;
 mod utils;
 mod v1;
+mod wcif_schedule;
 
 #[cfg(test)]
 mod api_tests;
