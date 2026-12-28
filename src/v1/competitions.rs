@@ -56,7 +56,8 @@ pub async fn show(
             let source = Source {
                 info: wcif::competition_info(&competition),
                 wcif,
-                lead_delegate_id: lead_delegate_id(&competition),
+                lead_delegate_id: first_with_role(&competition, "delegate"),
+                lead_organizer_id: first_with_role(&competition, "organizer"),
             };
             (source, Some(competition))
         }
@@ -70,6 +71,7 @@ pub async fn show(
                 info,
                 wcif,
                 lead_delegate_id: None,
+                lead_organizer_id: None,
             };
             (source, None)
         }
@@ -101,14 +103,17 @@ struct Source {
     wcif: Value,
     /// The WCA's `lead_delegate_id`. Snapshots don't record it.
     lead_delegate_id: Option<u64>,
+    /// The WCA's `lead_organizer_id`. Snapshots don't record it.
+    lead_organizer_id: Option<u64>,
 }
 
-/// The generated competition's lead delegate: its first delegate.
-fn lead_delegate_id(competition: &crate::generator::Competition) -> Option<u64> {
+/// The generated competition's first person with `role`. The first delegate is
+/// its lead delegate, and the first organizer its lead organizer.
+fn first_with_role(competition: &crate::generator::Competition, role: &str) -> Option<u64> {
     competition
         .persons
         .iter()
-        .find(|person| person.roles.contains(&"delegate"))
+        .find(|person| person.roles.contains(&role))
         .map(|person| person.wca_user_id)
 }
 
@@ -200,7 +205,7 @@ fn v1_info(source: &Source, status: &str) -> Value {
                 "limit_date": info["refund_policy_limit_date"],
             },
         },
-        "organization_team": organization_team(info, source.lead_delegate_id),
+        "organization_team": organization_team(info, source.lead_delegate_id, source.lead_organizer_id),
     })
 }
 
@@ -258,7 +263,11 @@ fn accepted_competitors(wcif: &Value) -> i64 {
 
 /// Delegates and organizers, each once, ordered by name, with every role
 /// they hold at the competition.
-fn organization_team(info: &Value, lead_delegate_id: Option<u64>) -> Vec<Value> {
+fn organization_team(
+    info: &Value,
+    lead_delegate_id: Option<u64>,
+    lead_organizer_id: Option<u64>,
+) -> Vec<Value> {
     let users = |key: &str| info[key].as_array().cloned().unwrap_or_default();
     let (delegates, organizers) = (users("delegates"), users("organizers"));
     let has = |list: &[Value], user: &Value| list.iter().any(|other| other["id"] == user["id"]);
@@ -271,6 +280,9 @@ fn organization_team(info: &Value, lead_delegate_id: Option<u64>) -> Vec<Value> 
         let mut roles: Vec<&str> = Vec::new();
         if has(&organizers, user) {
             roles.push("organizer");
+            if user["id"].as_u64().is_some() && user["id"].as_u64() == lead_organizer_id {
+                roles.push("lead_organizer");
+            }
         }
         if has(&delegates, user) {
             let status = user["delegate_status"].as_str().unwrap_or_default();
@@ -364,7 +376,7 @@ mod tests {
             "delegates": [user(2, "Bea", Some("delegate")), user(3, "Cyd", Some("trainee_delegate"))],
             "organizers": [user(2, "Bea", Some("delegate")), user(1, "Ada", None)],
         });
-        let team = organization_team(&info, Some(2));
+        let team = organization_team(&info, Some(2), Some(2));
         let roles: Vec<(&str, &Value)> = team
             .iter()
             .map(|member| (member["name"].as_str().unwrap(), &member["roles"]))
@@ -373,7 +385,10 @@ mod tests {
             roles,
             [
                 ("Ada", &json!(["organizer"])),
-                ("Bea", &json!(["organizer", "delegate", "lead_delegate"])),
+                (
+                    "Bea",
+                    &json!(["organizer", "lead_organizer", "delegate", "lead_delegate"])
+                ),
                 ("Cyd", &json!(["trainee_delegate"])),
             ]
         );
