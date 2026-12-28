@@ -421,6 +421,7 @@ pub fn competition_info(competition: &Competition) -> Value {
         "scoretaking_software": competition.scoretaking_software,
         "use_wca_registration": true,
         "on_the_spot_registration": false,
+        "guest_entry_status": "unclear",
         "base_entry_fee_lowest_denomination": competition.host.base_entry_fee,
         "currency_code": competition.host.currency_code,
         "event_ids": competition.events.iter().map(|event| event.info.id).collect::<Vec<_>>(),
