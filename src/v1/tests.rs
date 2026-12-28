@@ -497,6 +497,7 @@ async fn competition_info_is_public_and_shaped_like_the_wcas_v1() {
     let registration = &info["registration_info"];
     assert_eq!(registration["fees"]["currency_code"], "PLN");
     assert_eq!(registration["competitor_can_cancel"], "not_accepted");
+    assert_eq!(registration["guest_entry_status"], "unclear");
     let limit = registration["competitor_limit"].as_i64().unwrap();
     let spots_left = registration["spots_left"].as_i64().unwrap();
     assert!(
@@ -528,6 +529,7 @@ async fn snapshot_competitions_have_v1_info_too() {
     assert_eq!(info["status"], "results_pending");
     assert_eq!(info["competitors_with_results_count"], Value::Null);
     assert_eq!(info["scoretaking_software"], "external");
+    assert_eq!(info["registration_info"]["guest_entry_status"], "free");
     assert_eq!(info["number_of_bookmarks"], 12);
     assert_eq!(info["venues"][0]["timezone_id"], "Europe/Warsaw");
     assert_eq!(info["registration_info"]["refund_policy"]["percent"], 95);

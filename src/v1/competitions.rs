@@ -30,6 +30,7 @@ const MANAGE_COMPETITIONS_SCOPE: &str = "manage_competitions";
 /// The WCA's column defaults, for snapshots recorded before these existed.
 const DEFAULT_SCORETAKING_SOFTWARE: &str = "external";
 const DEFAULT_COMPETITOR_CAN_CANCEL: &str = "not_accepted";
+const DEFAULT_GUEST_ENTRY_STATUS: &str = "unclear";
 
 /// Delegate statuses a competition page tells apart; the rest act as full
 /// Delegates at a competition.
@@ -188,6 +189,7 @@ fn v1_info(source: &Source, status: &str) -> Value {
             "external_registration_page": info["external_registration_page"],
             "event_change_deadline": info["event_change_deadline_date"],
             "waiting_list_deadline": info["waiting_list_deadline_date"],
+            "guest_entry_status": or("guest_entry_status", json!(DEFAULT_GUEST_ENTRY_STATUS)),
             "competitor_can_cancel": or("competitor_can_cancel", json!(DEFAULT_COMPETITOR_CAN_CANCEL)),
             "fees": {
                 "currency_code": info["currency_code"],

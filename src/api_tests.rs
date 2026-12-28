@@ -293,6 +293,7 @@ async fn private_wcif_needs_rights() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(info["delegates"][0]["wca_id"], "2012VAQR01");
     assert_eq!(info["organizers"][0]["id"], 9_000_002);
+    assert_eq!(info["guest_entry_status"], "unclear");
 
     assert_eq!(
         get(
