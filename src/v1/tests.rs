@@ -512,7 +512,7 @@ async fn competition_info_is_public_and_shaped_like_the_wcas_v1() {
         .map(|member| (member["id"].as_u64().unwrap(), &member["roles"]))
         .collect();
     assert!(team.contains(&(9_000_001, &json!(["delegate", "lead_delegate"]))));
-    assert!(team.contains(&(9_000_002, &json!(["organizer"]))));
+    assert!(team.contains(&(9_000_002, &json!(["organizer", "lead_organizer"]))));
     let names: Vec<&str> = info["organization_team"]
         .as_array()
         .unwrap()
@@ -533,7 +533,15 @@ async fn snapshot_competitions_have_v1_info_too() {
     assert_eq!(info["number_of_bookmarks"], 12);
     assert_eq!(info["venues"][0]["timezone_id"], "Europe/Warsaw");
     assert_eq!(info["registration_info"]["refund_policy"]["percent"], 95);
-    assert!(!info["organization_team"].as_array().unwrap().is_empty());
+    let team = info["organization_team"].as_array().unwrap();
+    assert!(!team.is_empty());
+    assert!(
+        team.iter().all(|member| !member["roles"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("lead_organizer"))),
+        "snapshots don't record a lead organizer"
+    );
 }
 
 #[tokio::test]
